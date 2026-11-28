@@ -34,6 +34,15 @@ use gpui::{
 use super::{Menu, MenuItem};
 use crate::theme::{Theme, alpha};
 
+/// A clickable range of a selectable block: what a right click on it offers.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum BlockTarget {
+    /// A link destination (`[text](url)` or a bare URL).
+    Link(String),
+    /// Inline code that resolved to a path (see `Markdown::path_available`).
+    Path(String),
+}
+
 /// A block: (owner, number within the owner), in reading order.
 type Key = (u64, u32);
 /// A position: (block, byte offset in its text).
@@ -59,6 +68,8 @@ struct Block {
     /// The frame it was last painted in: blocks of messages that scrolled away keep their
     /// text for a copy, but are not under the pointer.
     frame: u64,
+    /// The links and paths under the pointer, for the app's own right-click menu.
+    targets: Vec<(Range<usize>, BlockTarget)>,
 }
 
 /// The selection of one group of text blocks.
@@ -422,6 +433,45 @@ fn menu_labels(cx: &App) -> [SharedString; 3] {
         .unwrap_or_else(|| ["Copy".into(), "Copy all".into(), "Select all".into()])
 }
 
+/// What a right click on a link or path of selectable text offers.
+pub struct TargetMenuRequest {
+    /// Where the click was, in window coordinates (to anchor the menu).
+    pub at: Point<Pixels>,
+    /// The link or path under the pointer.
+    pub target: BlockTarget,
+}
+
+type TargetMenuHandler = Rc<dyn Fn(TargetMenuRequest, &mut Window, &mut App) -> bool>;
+
+struct TargetMenu {
+    handler: TargetMenuHandler,
+}
+
+impl Global for TargetMenu {}
+
+/// Lets the app show its own menu on a right click over a link or a path of
+/// selectable text (a [`Markdown`](super::Markdown)'s): the handler returns whether it
+/// took the click, and the generic Copy menu shows when it does not.
+pub fn set_target_menu(handler: impl Fn(TargetMenuRequest, &mut Window, &mut App) -> bool + 'static, cx: &mut App) {
+    cx.set_global(TargetMenu { handler: Rc::new(handler) });
+}
+
+/// The app's menu for the link or path under `pos`, if any: `true` when the app
+/// took the click and the generic Copy menu must not show.
+fn link_menu(state: &Entity<TextSelection>, key: Key, pos: Point<Pixels>, window: &mut Window, cx: &mut App) -> bool {
+    let hit = state.read(cx).blocks.get(&key).and_then(|block| {
+        let ix = index_at(block, pos);
+        block.targets.iter().find(|(range, _)| range.contains(&ix)).map(|(_, target)| target.clone())
+    });
+    let Some(target) = hit else {
+        return false;
+    };
+    let Some(handler) = cx.try_global::<TargetMenu>().map(|menu| menu.handler.clone()) else {
+        return false;
+    };
+    handler(TargetMenuRequest { at: pos, target }, window, cx)
+}
+
 fn open_menu(
     state: &Entity<TextSelection>,
     key: Key,
@@ -751,12 +801,14 @@ pub fn selectable_block(
     inner: AnyElement,
     color: Hsla,
 ) -> AnyElement {
-    selectable_block_under(group, layout, source, joint, whole, inner, color, None)
+    selectable_block_under(group, layout, source, joint, whole, inner, color, None, Vec::new())
 }
 
 /// [`selectable_block`] with `under` painted first, below the selection and the text: a
 /// background that runs would otherwise paint over the selection (inline code) goes here,
-/// so the selection shows on it and the selected text keeps its own color.
+/// so the selection shows on it and the selected text keeps its own color. `targets` are
+/// the links and paths under the pointer, for the app's own right-click menu
+/// ([`set_target_menu`]).
 #[allow(clippy::too_many_arguments)]
 pub fn selectable_block_under(
     group: &Selection,
@@ -767,6 +819,7 @@ pub fn selectable_block_under(
     inner: AnyElement,
     color: Hsla,
     under: Option<PaintUnder>,
+    targets: Vec<(Range<usize>, BlockTarget)>,
 ) -> AnyElement {
     let state = group.state.clone();
     let owner = group.owner;
@@ -793,6 +846,7 @@ pub fn selectable_block_under(
                                 joint: joint.clone(),
                                 whole: whole.clone(),
                                 frame,
+                                targets: targets.clone(),
                             },
                         );
                         (key, s.block_range(key))
@@ -868,6 +922,9 @@ fn press(state: &Entity<TextSelection>, key: Key, hitbox: gpui::Hitbox, window: 
             return;
         }
         if event.button == MouseButton::Right {
+            if link_menu(&s, key, event.position, window, cx) {
+                return;
+            }
             open_menu(&s, key, event.position, window, cx);
             return;
         }

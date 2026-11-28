@@ -422,6 +422,14 @@ pub fn continuous_at(fps: f32, window: &mut Window, cx: &mut App) -> f32 {
     clock(cx)
 }
 
+/// Whether a spring channel is close enough to its target to stop asking for
+/// frames: within 0.002 of the target with a residual velocity below 0.05.
+/// A spring that only carries residual velocity must count as settled, or the
+/// window would keep redrawing after the animation visibly ended.
+pub fn settled(value: f32, velocity: f32, target: f32) -> bool {
+    (value - target).abs() < 0.002 && velocity.abs() < 0.05
+}
+
 /// State of an `N`-channel value that follows its target with a spring.
 #[derive(Clone, Debug)]
 pub struct SpringValue<const N: usize> {
@@ -483,8 +491,7 @@ impl<const N: usize> SpringValue<N> {
             return (self.target, false);
         }
         let (value, velocity) = self.sample(t);
-        let resting =
-            (0..N).all(|i| (value[i] - self.target[i]).abs() < 0.002 && velocity[i].abs() < 0.05);
+        let resting = (0..N).all(|i| settled(value[i], velocity[i], self.target[i]));
         if resting {
             self.settled = true;
             return (self.target, false);
@@ -1240,6 +1247,22 @@ mod tests {
                 assert!(!moving && rest == [target]);
             }
         }
+    }
+
+    #[test]
+    fn residual_velocity_settles_instead_of_asking_for_frames() {
+        // Just inside the thresholds counts as settled, just outside keeps moving.
+        assert!(settled(100.0, 0.049, 100.0));
+        assert!(settled(100.0019, 0.0, 100.0));
+        assert!(!settled(100.0, 0.051, 100.0));
+        assert!(!settled(100.0021, 0.0, 100.0));
+        // Through `update`: a nudge that leaves only residual motion stops at once.
+        let now = Instant::now();
+        let mut value = SpringValue::new(Spring::SPATIAL, [100.]);
+        value.kick([100.001], now);
+        let (rest, moving) = value.update([100.], Spring::SPATIAL, 0.016, now);
+        assert!(!moving);
+        assert_eq!(rest, [100.]);
     }
 
     #[test]

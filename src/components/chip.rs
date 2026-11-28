@@ -409,6 +409,8 @@ impl RenderOnce for Chip {
             .child(face);
         let mut el = interactive(el, &state, reactive, reactive);
         if let (Some(f), true) = (self.on_click, reactive) {
+            // Parada de Tab con el radio del chip (GPUI convierte Enter/Espacio en clic).
+            el = keyboard_focus(el, &self.id, all(radius), false, window, cx);
             el = el.on_click(move |e, w, cx| f(e, w, cx));
         }
         el

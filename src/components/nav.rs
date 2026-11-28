@@ -9,7 +9,7 @@ use gpui::{
 };
 
 use super::{ChangeHandler, ClickHandler, Icon, RoundedExt, all};
-use crate::interaction::{interactive, state_layer, use_interaction};
+use crate::interaction::{interactive, keyboard_focus, state_layer, use_interaction};
 use crate::motion::{Spring, animate_color, animate_f32, animate_on_activate, key};
 use crate::shapes::Tone;
 use crate::theme::{Theme, alpha, font_family};
@@ -33,6 +33,7 @@ pub struct NavItem {
     tone: Option<Tone>,
     meta: Option<SharedString>,
     group: Option<SharedString>,
+    focusable: bool,
     on_click: Option<ClickHandler>,
 }
 
@@ -54,6 +55,7 @@ impl NavItem {
             tone: None,
             meta: None,
             group: None,
+            focusable: true,
             on_click: None,
         }
     }
@@ -137,6 +139,12 @@ impl NavItem {
     /// Conversation row (30 px, 13 px text).
     pub fn dense(mut self, dense: bool) -> Self {
         self.dense = dense;
+        self
+    }
+
+    /// false cuando un contenedor ya es la parada de foco (la barra lateral).
+    pub fn focusable(mut self, focusable: bool) -> Self {
+        self.focusable = focusable;
         self
     }
 
@@ -270,6 +278,10 @@ impl RenderOnce for NavItem {
         }
         let mut row = interactive(row, &state, true, true);
         if let Some(f) = self.on_click {
+            // Parada de Tab con el radio del ítem (GPUI convierte Enter/Espacio en clic).
+            if self.focusable {
+                row = keyboard_focus(row, &self.id, all(radius), false, window, cx);
+            }
             row = row.on_click(move |e, w, cx| f(e, w, cx));
         }
         row

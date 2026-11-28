@@ -19,7 +19,7 @@ use gpui::{
 use pulldown_cmark::{Alignment, CodeBlockKind, Event, Options, Parser, Tag, TagEnd};
 
 use super::{
-    CodeBlock, Icon, PaintUnder, Selection, group_for, selectable_block_under, selection_root,
+    BlockTarget, CodeBlock, Icon, PaintUnder, Selection, group_for, selectable_block_under, selection_root,
 };
 use crate::cache::{Lru, content_key};
 use crate::motion::key;
@@ -814,6 +814,8 @@ fn close_inline(text: &str) -> String {
 
 type LinkHandler = Rc<dyn Fn(&str, &mut Window, &mut App)>;
 type ImageRenderer = Rc<dyn Fn(&MarkdownImage, &mut Window, &mut App) -> AnyElement>;
+/// Decides which inline code counts as a path and which of those stays clickable.
+type PathFilter = Rc<dyn Fn(&str) -> bool>;
 
 /// Rendered Markdown with the reference design's look: 1.6 line height, headings by level,
 /// nested and numbered lists, task boxes, quotes with a side rule, tables, [`CodeBlock`]s and
@@ -833,6 +835,8 @@ pub struct Markdown {
     on_diagram: Option<super::mermaid::DiagramHandler>,
     streaming: bool,
     fade_tail: Vec<(usize, f32)>,
+    path_matcher: Option<PathFilter>,
+    path_available: Option<PathFilter>,
 }
 
 impl Markdown {
@@ -848,6 +852,8 @@ impl Markdown {
             on_diagram: None,
             streaming: false,
             fade_tail: Vec::new(),
+            path_matcher: None,
+            path_available: None,
         }
     }
 
@@ -904,6 +910,23 @@ impl Markdown {
         self
     }
 
+    /// Decides which inline code counts as a path (default [`looks_like_path`]): the app
+    /// can also take folders without an extension (`~/dev/x`, `./y`). Only what it accepts
+    /// and [`path_available`](Self::path_available) allows stays clickable.
+    pub fn path_matcher(mut self, f: impl Fn(&str) -> bool + 'static) -> Self {
+        self.path_matcher = Some(Rc::new(f));
+        self
+    }
+
+    /// Which of the paths [`path_matcher`](Self::path_matcher) accepts stays clickable
+    /// (default all of them): the app only allows the ones that exist on disk, so the rest
+    /// keeps looking like plain code (no accent, no pointing hand). It runs while drawing,
+    /// so it must answer from a cache, not from disk on every frame.
+    pub fn path_available(mut self, f: impl Fn(&str) -> bool + 'static) -> Self {
+        self.path_available = Some(Rc::new(f));
+        self
+    }
+
     /// Renders images yourself (load the URL, a thumbnail…). Without it, an image shows as a
     /// placeholder row with its description that opens through `on_link`.
     pub fn on_image(
@@ -932,6 +955,8 @@ struct Render<'a> {
     on_image: Option<ImageRenderer>,
     #[cfg(feature = "mermaid")]
     on_diagram: Option<super::mermaid::DiagramHandler>,
+    path_matcher: Option<PathFilter>,
+    path_available: Option<PathFilter>,
     group: Selection,
     /// Draw ```mermaid blocks as diagrams (not while their fence is still open).
     diagrams: bool,
@@ -961,11 +986,43 @@ impl Render<'_> {
 
     fn rich(&mut self, rich: &RichText, weight: FontWeight) -> AnyElement {
         let s = self.s;
+        let mut targets: Vec<(Range<usize>, Target)> = Vec::new();
+        if self.on_link.is_some() {
+            targets.extend(
+                rich.links
+                    .iter()
+                    .map(|(r, url)| (r.clone(), Target::Link(url.clone()))),
+            );
+        }
+        if self.on_path.is_some() {
+            let matches_path = |text: &str| match &self.path_matcher {
+                Some(f) => f(text),
+                None => looks_like_path(text),
+            };
+            let path_open = |text: &str| match &self.path_available {
+                Some(f) => f(text),
+                None => true,
+            };
+            targets.extend(rich.code_ranges().filter_map(|r| {
+                let text = rich.text[r.clone()].trim().to_string();
+                (matches_path(&text) && path_open(&text)).then(|| (r.clone(), Target::Path(text)))
+            }));
+        }
+        // The clickable paths read as links (accent instead of body text).
+        let is_path = |range: &Range<usize>| {
+            targets.iter().any(|(r, t)| {
+                matches!(t, Target::Path(_)) && r.start <= range.start && range.end <= r.end
+            })
+        };
         let runs: Vec<TextRun> = rich
             .spans
             .iter()
             .map(|(range, style)| {
-                let color = if style.link { s.primary } else { s.on_surface };
+                let color = if style.link || (style.code && is_path(range)) {
+                    s.primary
+                } else {
+                    s.on_surface
+                };
                 TextRun {
                     len: range.len(),
                     font: Font {
@@ -1008,6 +1065,16 @@ impl Render<'_> {
         let layout = styled.layout().clone();
         let joint: SharedString = self.joint.take().unwrap_or_else(|| "\n\n".into()).into();
         let chips = code_chips(rich, &s, &fades);
+        let links: Vec<(Range<usize>, BlockTarget)> = targets
+            .iter()
+            .map(|(r, t)| {
+                let target = match t {
+                    Target::Link(url) => BlockTarget::Link(url.clone()),
+                    Target::Path(path) => BlockTarget::Path(path.clone()),
+                };
+                (r.clone(), target)
+            })
+            .collect();
         let select = |inner: AnyElement, this: &Self| {
             selectable_block_under(
                 &this.group,
@@ -1018,23 +1085,10 @@ impl Render<'_> {
                 inner,
                 alpha(s.primary, 0.3),
                 chips,
+                links,
             )
         };
 
-        let mut targets: Vec<(Range<usize>, Target)> = Vec::new();
-        if self.on_link.is_some() {
-            targets.extend(
-                rich.links
-                    .iter()
-                    .map(|(r, url)| (r.clone(), Target::Link(url.clone()))),
-            );
-        }
-        if self.on_path.is_some() {
-            targets.extend(rich.code_ranges().filter_map(|r| {
-                let text = &rich.text[r.clone()];
-                looks_like_path(text).then(|| (r.clone(), Target::Path(text.trim().to_string())))
-            }));
-        }
         if targets.is_empty() {
             return select(styled.into_any_element(), self);
         }
@@ -1591,6 +1645,8 @@ impl RenderOnce for Markdown {
             on_image: self.on_image,
             #[cfg(feature = "mermaid")]
             on_diagram: self.on_diagram,
+            path_matcher: self.path_matcher,
+            path_available: self.path_available,
             group: group.clone(),
             diagrams: true,
             whole: self.text.clone(),

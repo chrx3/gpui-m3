@@ -7,7 +7,7 @@ use gpui::prelude::FluentBuilder as _;
 use gpui::{
     AnyElement, App, Bounds, BoxShadow, ClickEvent, ContentMask, Corner, Div, Element, ElementId,
     FontWeight, GlobalElementId, Hsla, InspectorElementId, InteractiveElement, IntoElement,
-    LayoutId, Length, ParentElement, Pixels, RenderOnce, SharedString,
+    LayoutId, Length, ParentElement, Pixels, RenderOnce, ScrollHandle, SharedString,
     StatefulInteractiveElement, Styled, Window, anchored, deferred, div, point, px, relative,
 };
 
@@ -546,6 +546,7 @@ pub struct Menu {
     content_key: Option<u64>,
     stagger: bool,
     pin_to_anchor: bool,
+    scroll: Option<ScrollHandle>,
 }
 
 /// Delay between the entrances of consecutive menu items (25 ms, up to the fifth).
@@ -569,6 +570,7 @@ impl Menu {
             content_key: None,
             stagger: true,
             pin_to_anchor: false,
+            scroll: None,
         }
     }
 
@@ -667,6 +669,16 @@ impl Menu {
         self
     }
 
+    /// Keeps the list on `handle`: whoever moves the highlight calls
+    /// [`ScrollHandle::scroll_to_item`] and the list scrolls the minimum to
+    /// keep that row fully visible (the @-mentions use it so the highlighted
+    /// row never slips under the footer). Without it the list always shows
+    /// its top.
+    pub fn scroll_handle(mut self, handle: ScrollHandle) -> Self {
+        self.scroll = Some(handle);
+        self
+    }
+
     pub fn item(mut self, item: impl IntoElement) -> Self {
         self.groups
             .last_mut()
@@ -737,6 +749,7 @@ impl RenderOnce for Menu {
                         .id(child_id(&self.id, "scroll"))
                         .max_h(max_height)
                         .overflow_y_scroll()
+                        .when_some(self.scroll.clone(), |el, handle| el.track_scroll(&handle))
                         .child(col.flex_none()),
                 ),
                 None => col,
@@ -818,15 +831,28 @@ impl RenderOnce for Menu {
                         .children(above),
                 );
             }
-            let card = match self.max_height {
-                Some(max_height) => card.child(
+            // Con scroll (`scroll_handle`) el contenedor con scroll es `content` mismo:
+            // así los hijos directos son cada fila (y los separadores entre grupos),
+            // que es lo que `ScrollHandle::scroll_to_item` indexa. Sin handle el camino
+            // queda como antes. Con `content_key` también se deja el camino viejo
+            // (la mención no lo usa).
+            let card = match (self.max_height, self.scroll.clone()) {
+                (Some(max_height), Some(handle)) if self.content_key.is_none() => card.child(
+                    content
+                        .id(child_id(&self.id, "scroll"))
+                        .max_h(max_height)
+                        .overflow_y_scroll()
+                        .track_scroll(&handle),
+                ),
+                (Some(max_height), _) => card.child(
                     div()
                         .id(child_id(&self.id, "scroll"))
                         .max_h(max_height)
                         .overflow_y_scroll()
+                        .when_some(self.scroll.clone(), |el, handle| el.track_scroll(&handle))
                         .child(content.flex_none()),
                 ),
-                None => card.child(content),
+                (None, _) => card.child(content),
             };
             let card = if below.is_empty() {
                 card
@@ -1561,8 +1587,8 @@ impl RenderOnce for ListGroup {
                 div()
                     .flex()
                     .items_center()
-                    .min_h(px(52.))
-                    .py(px(12.))
+                    .min_h(px(48.))
+                    .py(px(10.))
                     .px(px(18.))
                     .corners(corners([top, top, bottom, bottom]))
                     .bg(bg)

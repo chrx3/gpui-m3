@@ -11,7 +11,7 @@ use gpui::{
 };
 
 use super::{ClickHandler, Tooltip, all};
-use crate::interaction::{interactive, state_layer, use_interaction};
+use crate::interaction::{interactive, keyboard_focus, state_layer, use_interaction};
 use crate::theme::{Theme, font_family};
 
 /// The words shown for the modifiers and named keys.
@@ -339,7 +339,10 @@ impl RenderOnce for KeyCombo {
         if let Some(text) = self.tooltip {
             button = button.tooltip(Tooltip::text(text));
         }
-        interactive(button, &state, true, true)
+        let mut button = interactive(button, &state, true, true);
+        // Parada de Tab: GPUI convierte Enter/Espacio en clic y así empieza la captura.
+        button = keyboard_focus(button, &self.id, all(px(14.)), false, window, cx);
+        button
             .on_click(move |e, w, cx| on_click(e, w, cx))
             .into_any_element()
     }
