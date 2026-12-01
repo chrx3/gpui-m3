@@ -107,6 +107,30 @@ pub(super) fn grapheme_count(text: &str) -> usize {
     text.graphemes(true).count()
 }
 
+/// What a secret field draws in place of each character.
+const SECRET_MASK: char = '\u{2022}';
+
+/// `text` as a secret field draws it: one dot per user-perceived character.
+fn masked(text: &str) -> String {
+    text.graphemes(true).map(|_| SECRET_MASK).collect()
+}
+
+/// Where a byte offset of the real text lands in its [`masked`] form.
+fn masked_offset(text: &str, offset: usize) -> usize {
+    text.grapheme_indices(true)
+        .take_while(|(index, _)| *index < offset)
+        .count()
+        * SECRET_MASK.len_utf8()
+}
+
+/// Where a byte offset of the [`masked`] text lands in the real one, on a character boundary.
+fn unmasked_offset(text: &str, masked_offset: usize) -> usize {
+    let dots = masked_offset / SECRET_MASK.len_utf8();
+    text.grapheme_indices(true)
+        .nth(dots)
+        .map_or(text.len(), |(index, _)| index)
+}
+
 /// Text of the character counter ("12 / 50").
 pub(super) fn counter_text(count: usize, max: usize) -> String {
     format!("{count} / {max}")
@@ -205,6 +229,7 @@ pub struct TextField {
     suffix: Option<SharedString>,
     disabled: bool,
     read_only: bool,
+    secret: bool,
     select_all_on_focus: bool,
     restore_on_cancel: bool,
     was_focused: bool,
@@ -249,6 +274,7 @@ impl TextField {
             suffix: None,
             disabled: false,
             read_only: false,
+            secret: false,
             select_all_on_focus: false,
             restore_on_cancel: false,
             was_focused: false,
@@ -459,6 +485,31 @@ impl TextField {
         }
     }
 
+    /// Secret input (a password, an API key): the text is drawn as dots, and copying or cutting
+    /// it is refused so it does not reach the clipboard. Pasting and editing work as usual.
+    pub fn secret(mut self, secret: bool) -> Self {
+        self.secret = secret;
+        self
+    }
+
+    /// Where a byte offset of the text falls in what is drawn.
+    fn shown_offset(&self, offset: usize) -> usize {
+        if self.secret {
+            masked_offset(&self.content, offset)
+        } else {
+            offset
+        }
+    }
+
+    /// Where a byte offset of what is drawn falls in the text.
+    fn content_offset(&self, shown: usize) -> usize {
+        if self.secret {
+            unmasked_offset(&self.content, shown)
+        } else {
+            shown
+        }
+    }
+
     /// Focusable, selectable and copyable, but not editable.
     pub fn read_only(mut self, read_only: bool) -> Self {
         self.read_only = read_only;
@@ -625,7 +676,7 @@ impl TextField {
     }
 
     fn copy(&mut self, _: &Copy, _: &mut Window, cx: &mut Context<Self>) {
-        if !self.selected_range.is_empty() {
+        if !self.selected_range.is_empty() && !self.secret {
             cx.write_to_clipboard(ClipboardItem::new_string(
                 self.content[self.selected_range.clone()].to_string(),
             ));
@@ -633,7 +684,7 @@ impl TextField {
     }
 
     fn cut(&mut self, _: &Cut, window: &mut Window, cx: &mut Context<Self>) {
-        if !self.selected_range.is_empty() {
+        if !self.selected_range.is_empty() && !self.secret {
             cx.write_to_clipboard(ClipboardItem::new_string(
                 self.content[self.selected_range.clone()].to_string(),
             ));
@@ -671,7 +722,7 @@ impl TextField {
         if position.y > bounds.bottom() {
             return self.content.len();
         }
-        line.closest_index_for_x(position.x - bounds.left())
+        self.content_offset(line.closest_index_for_x(position.x - bounds.left()))
     }
 
     fn select_to(&mut self, offset: usize, cx: &mut Context<Self>) {
@@ -745,6 +796,9 @@ impl EntityInputHandler for TextField {
         _: &mut Window,
         _: &mut Context<Self>,
     ) -> Option<String> {
+        if self.secret {
+            return None;
+        }
         let range = self.range_from_utf16(&range_utf16);
         actual_range.replace(self.range_to_utf16(&range));
         Some(self.content[range].to_string())
@@ -839,11 +893,11 @@ impl EntityInputHandler for TextField {
         let range = self.range_from_utf16(&range_utf16);
         Some(Bounds::from_corners(
             point(
-                bounds.left() + last_layout.x_for_index(range.start),
+                bounds.left() + last_layout.x_for_index(self.shown_offset(range.start)),
                 bounds.top(),
             ),
             point(
-                bounds.left() + last_layout.x_for_index(range.end),
+                bounds.left() + last_layout.x_for_index(self.shown_offset(range.end)),
                 bounds.bottom(),
             ),
         ))
@@ -857,7 +911,7 @@ impl EntityInputHandler for TextField {
     ) -> Option<usize> {
         let line_point = self.last_bounds?.localize(&point)?;
         let last_layout = self.last_layout.as_ref()?;
-        let utf8_index = last_layout.index_for_x(point.x - line_point.x)?;
+        let utf8_index = self.content_offset(last_layout.index_for_x(point.x - line_point.x)?);
         Some(self.offset_to_utf16(utf8_index))
     }
 }
@@ -918,8 +972,14 @@ impl Element for TextLine {
         let s = *Theme::of(cx);
         let field = self.field.read(cx);
         let content = field.content.clone();
-        let selected_range = field.selected_range.clone();
-        let cursor = field.cursor_offset();
+        // A secret is drawn as dots, so every offset below is moved into the drawn text.
+        let selected_range =
+            field.shown_offset(field.selected_range.start)..field.shown_offset(field.selected_range.end);
+        let cursor = field.shown_offset(field.cursor_offset());
+        let marked_range = field
+            .marked_range
+            .as_ref()
+            .map(|marked| field.shown_offset(marked.start)..field.shown_offset(marked.end));
         let caret_color = if field.is_invalid() {
             s.error
         } else {
@@ -930,7 +990,10 @@ impl Element for TextLine {
         let (display_text, text_color) = if content.is_empty() {
             (field.placeholder.clone(), s.on_surface_variant)
         } else {
-            (content, style.color)
+            (
+                if field.secret { masked(&content).into() } else { content },
+                style.color,
+            )
         };
         let run = TextRun {
             len: display_text.len(),
@@ -940,7 +1003,7 @@ impl Element for TextLine {
             underline: None,
             strikethrough: None,
         };
-        let runs = if let Some(marked) = field.marked_range.as_ref() {
+        let runs = if let Some(marked) = marked_range.as_ref() {
             vec![
                 TextRun {
                     len: marked.start,
@@ -1298,6 +1361,32 @@ mod tests {
 
     fn text(value: &str) -> SharedString {
         value.to_string().into()
+    }
+
+    #[test]
+    fn a_secret_draws_one_dot_per_character() {
+        assert_eq!(masked(""), "");
+        assert_eq!(masked("abc"), "\u{2022}\u{2022}\u{2022}");
+        // "é" written as e + combining accent is one character for the reader.
+        assert_eq!(masked("e\u{301}x").chars().count(), 2);
+    }
+
+    #[test]
+    fn offsets_move_between_the_text_and_its_dots() {
+        let dot = SECRET_MASK.len_utf8();
+        let secret = "añb";
+        assert_eq!(masked_offset(secret, 0), 0);
+        // "a" is one byte, "ñ" two: the caret after "ñ" is after two dots.
+        assert_eq!(masked_offset(secret, 3), 2 * dot);
+        assert_eq!(masked_offset(secret, secret.len()), 3 * dot);
+        assert_eq!(unmasked_offset(secret, 0), 0);
+        assert_eq!(unmasked_offset(secret, 2 * dot), 3);
+        assert_eq!(unmasked_offset(secret, 3 * dot), secret.len());
+        // Past the end it stays at the end.
+        assert_eq!(unmasked_offset(secret, 9 * dot), secret.len());
+        for offset in [0, 1, 3, 4] {
+            assert_eq!(unmasked_offset(secret, masked_offset(secret, offset)), offset);
+        }
     }
 
     #[test]
