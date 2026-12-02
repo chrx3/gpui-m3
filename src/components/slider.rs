@@ -2,14 +2,15 @@ use std::ops::RangeInclusive;
 use std::rc::Rc;
 
 use gpui::{
-    App, Bounds, Div, ElementId, InteractiveElement, IntoElement, KeyDownEvent, MouseButton,
+    App, Bounds, Div, ElementId, Hsla, InteractiveElement, IntoElement, KeyDownEvent, MouseButton,
     MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement, Pixels, RenderOnce, SharedString,
     StatefulInteractiveElement, Styled, Window, canvas, deferred, div, px,
 };
 
+use super::visual::paint_polyline;
 use super::{ChangeHandler, Icon, RoundedExt, all, child_id, corners};
 use crate::interaction::{focus_ring, focusable, interactive, use_focus, use_interaction};
-use crate::motion::{Spring, animate, animate_color, animate_f32, key};
+use crate::motion::{Spring, animate, animate_color, animate_f32, continuous_at, key};
 use crate::theme::type_scale::{LABEL_MEDIUM, TypeScaleExt};
 use crate::theme::{Scheme, Theme, alpha};
 
@@ -457,6 +458,9 @@ struct Core {
     indicator: bool,
     format: Option<Rc<dyn Fn(f32) -> String>>,
     disabled: bool,
+    /// Wavy slider (M3 Expressive): the amplitude of the active track in pixels. Only for a
+    /// single-handle horizontal slider; `Some(0.)` lies flat and keeps the thin track.
+    wave: Option<f32>,
     commit: Option<ChangeHandler<[f32; 2]>>,
 }
 
@@ -478,6 +482,7 @@ impl Core {
             indicator: false,
             format: None,
             disabled: false,
+            wave: None,
             commit: None,
         }
     }
@@ -582,6 +587,14 @@ impl Slider {
 
     pub fn on_change(mut self, f: impl Fn(f32, &mut Window, &mut App) + 'static) -> Self {
         self.core.commit = Some(Rc::new(move |values: [f32; 2], w, cx| f(values[0], w, cx)));
+        self
+    }
+
+    /// Wavy slider (M3 Expressive): a thin track whose active part ripples with this amplitude
+    /// (pixels, animated with the fast spatial spring), like a progress bar that is playing.
+    /// `0.` lies flat with no frames asked for, so it can follow a paused state. Horizontal only.
+    pub fn wavy(mut self, amplitude: f32) -> Self {
+        self.core.wave = Some(amplitude.max(0.));
         self
     }
 }
@@ -690,6 +703,45 @@ fn value_bubble(
     deferred(holder.child(body)).with_priority(1)
 }
 
+/// Thickness of the track and of the wave in a wavy slider, in pixels.
+const WAVE_STROKE: f32 = 4.;
+/// Length of one wave, in pixels.
+const WAVE_LENGTH: f32 = 20.;
+
+/// The active part of a wavy slider: a wave from `from` to `to` along the track, with its
+/// amplitude fading in over the first pixels so a short segment stays straight. `time` moves it
+/// one wavelength a second.
+fn wave_track(from: f32, to: f32, cross_len: f32, amplitude: f32, time: f32, color: Hsla) -> impl IntoElement {
+    let len = (to - from).max(0.);
+    canvas(
+        |_, _, _| {},
+        move |bounds, _, window, _| {
+            if len < 0.5 {
+                return;
+            }
+            let x0 = f32::from(bounds.origin.x);
+            let cy = f32::from(bounds.origin.y) + f32::from(bounds.size.height) / 2.;
+            let half = WAVE_STROKE / 2.;
+            let amp = amplitude * (len / 18.).clamp(0., 1.);
+            let phase = (time % 1.) * WAVE_LENGTH;
+            let steps = (len / 1.5).ceil().max(2.) as usize;
+            let points: Vec<gpui::Point<Pixels>> = (0..=steps)
+                .map(|i| {
+                    let x = half + (len - WAVE_STROKE).max(0.) * i as f32 / steps as f32;
+                    let y = cy - amp * ((x + phase) / WAVE_LENGTH * std::f32::consts::TAU).sin();
+                    gpui::point(px(x0 + x), px(y))
+                })
+                .collect();
+            paint_polyline(&points, WAVE_STROKE, color, window);
+        },
+    )
+    .absolute()
+    .left(px(from))
+    .top(px(0.))
+    .w(px(len))
+    .h(px(cross_len))
+}
+
 fn render_core(core: Core, window: &mut Window, cx: &mut App) -> Div {
     let s = *Theme::of(cx);
     let m = core.size.metrics();
@@ -765,8 +817,24 @@ fn render_core(core: Core, window: &mut Window, cx: &mut App) -> Div {
     };
     let is_active = |at: f32| at >= active_from - 0.01 && at <= active_to + 0.01;
 
+    // The wavy style: a thin track, the active part drawn as a wave (see `Slider::wavy`).
+    let wave = core.wave.filter(|_| !vertical && !two && !core.centered);
+    let wave_amplitude = animate_f32(
+        key(&id, "wave"),
+        Spring::SPATIAL_FAST,
+        wave.unwrap_or(0.),
+        window,
+        cx,
+    );
+    let wave_time = if wave.is_some() && wave_amplitude > 0.01 {
+        continuous_at(30., window, cx)
+    } else {
+        0.
+    };
+    let track = if wave.is_some() { WAVE_STROKE } else { m.track };
+
     let cross_len = m.handle_h;
-    let track_cross = (cross_len - m.track) / 2.;
+    let track_cross = (cross_len - track) / 2.;
     let (width, height) = if vertical {
         (cross_len, length)
     } else {
@@ -853,13 +921,24 @@ fn render_core(core: Core, window: &mut Window, cx: &mut App) -> Div {
         } else {
             inactive
         };
+        if wave.is_some() && is_active((seg.from + seg.to) / 2.) {
+            el = el.child(wave_track(
+                seg.from,
+                seg.to,
+                cross_len,
+                wave_amplitude,
+                wave_time,
+                color,
+            ));
+            continue;
+        }
         let radii = seg_radii(
-            end_radius(seg.start, m.track),
-            end_radius(seg.end, m.track),
+            end_radius(seg.start, track),
+            end_radius(seg.end, track),
             vertical,
         );
         el = el.child(
-            along_rect(seg.from, seg.to, track_cross, m.track, length, vertical)
+            along_rect(seg.from, seg.to, track_cross, track, length, vertical)
                 .corners(corners(radii))
                 .bg(color),
         );
