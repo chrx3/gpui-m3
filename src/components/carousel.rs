@@ -10,7 +10,7 @@ use std::{cell::Cell, rc::Rc, time::Instant};
 use gpui::prelude::FluentBuilder as _;
 
 use gpui::{
-    AnyElement, App, Bounds, ElementId, FontWeight, Hsla, ImageSource, InteractiveElement,
+    AnyElement, App, Bounds, ElementId, FontWeight, HitboxBehavior, Hsla, ImageSource, InteractiveElement,
     IntoElement, KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
     ObjectFit, ParentElement, Pixels, RenderOnce, ScrollWheelEvent, SharedString, Styled,
     StyledImage, Window, canvas, div, img, px,
@@ -773,9 +773,11 @@ impl RenderOnce for Carousel {
                         if (length - scroll.read(cx).used).abs() > 0.5 {
                             window.request_animation_frame();
                         }
+                        // Respects what covers the carousel (a dialog's scrim).
+                        window.insert_hitbox(bounds, HitboxBehavior::Normal)
                     }
                 },
-                move |bounds, _, window, _| {
+                move |bounds, hitbox, window, _| {
                     // Only the part that is not clipped by a scrolling parent takes presses.
                     let visible = bounds.intersect(&window.content_mask().bounds);
                     let along =
@@ -785,6 +787,7 @@ impl RenderOnce for Carousel {
                         if !phase.bubble()
                             || e.button != MouseButton::Left
                             || !visible.contains(&e.position)
+                            || !hitbox.is_hovered(window)
                         {
                             return;
                         }
