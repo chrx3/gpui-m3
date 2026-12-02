@@ -2,7 +2,7 @@ use std::ops::RangeInclusive;
 use std::rc::Rc;
 
 use gpui::{
-    App, Bounds, Div, ElementId, Hsla, InteractiveElement, IntoElement, KeyDownEvent, MouseButton,
+    App, Bounds, Div, ElementId, HitboxBehavior, Hsla, InteractiveElement, IntoElement, KeyDownEvent, MouseButton,
     MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement, Pixels, RenderOnce, SharedString,
     StatefulInteractiveElement, Styled, Window, canvas, deferred, div, px,
 };
@@ -868,13 +868,16 @@ fn render_core(core: Core, window: &mut Window, cx: &mut App) -> Div {
         let drag_state = drag.clone();
         el = el.cursor_pointer().child(
             canvas(
-                |_, _, _| {},
-                move |bounds, _, window, _| {
+                // The hitbox respects what covers the slider (a dialog's scrim): a click on a
+                // covered slider is not its own.
+                |bounds, window, _| window.insert_hitbox(bounds, HitboxBehavior::Normal),
+                move |bounds, hitbox, window, _| {
                     let (down, down_state) = (apply.clone(), drag_state.clone());
                     window.on_mouse_event(move |e: &MouseDownEvent, phase, w, cx| {
                         if phase.bubble()
                             && e.button == MouseButton::Left
                             && bounds.contains(&e.position)
+                            && hitbox.is_hovered(w)
                         {
                             let v = to_value(e.position, bounds);
                             let thumb = if two {
