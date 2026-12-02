@@ -32,6 +32,8 @@ use gpui_m3::{
     theme_reveal,
 };
 
+#[path = "gallery/additions.rs"]
+mod additions;
 #[path = "gallery/button_group.rs"]
 mod button_group;
 #[path = "gallery/carousel.rs"]
@@ -53,7 +55,7 @@ mod sheets;
 #[path = "gallery/slider.rs"]
 mod slider;
 
-const SECTIONS: [(&str, &str); 25] = [
+const SECTIONS: [(&str, &str); 26] = [
     ("Buttons", "bolt"),
     ("Selection", "check"),
     ("Navigation", "panel-left"),
@@ -79,6 +81,7 @@ const SECTIONS: [(&str, &str); 25] = [
     ("Text field states", "pen"),
     ("Date and time", "history"),
     ("Carousel and FAB menu", "layers"),
+    ("New in 0.2.1", "spark"),
 ];
 
 /// The dynamic color the toolbar and the Appearance section share.
@@ -182,6 +185,7 @@ struct Demos {
     button_groups: Entity<button_group::ButtonGroupDemos>,
     search_demos: Entity<search::SearchDemos>,
     sheet_demos: Entity<sheets::SheetDemos>,
+    addition_demos: Entity<additions::AdditionDemos>,
     slider_demos: Entity<slider::SliderDemos>,
     selection_demos: Entity<selection::SelectionDemos>,
     field_demos: Entity<field::FieldDemos>,
@@ -634,6 +638,7 @@ impl Demos {
             button_groups: cx.new(button_group::ButtonGroupDemos::new),
             search_demos: cx.new(search::SearchDemos::new),
             sheet_demos: cx.new(sheets::SheetDemos::new),
+            addition_demos: cx.new(additions::AdditionDemos::new),
             slider_demos: cx.new(slider::SliderDemos::new),
             selection_demos: cx.new(selection::SelectionDemos::new),
             field_demos: cx.new(field::FieldDemos::new),
@@ -828,7 +833,8 @@ impl Render for Demos {
             21 => self.selection_demos.clone().into_any_element(),
             22 => self.field_demos.clone().into_any_element(),
             23 => self.picker_demos.clone().into_any_element(),
-            _ => self.carousel_demos.clone().into_any_element(),
+            24 => self.carousel_demos.clone().into_any_element(),
+            _ => self.addition_demos.clone().into_any_element(),
         };
         div()
             .id(("content", self.section))
@@ -3213,20 +3219,34 @@ impl Demos {
                     .child(avatars),
             ))
             .child(demo(
-                "Staggered menu items",
-                "Menu items enter one by one, 25 ms apart (Menu::stagger, on by default).",
+                "Menus grow from their anchor",
+                "Menus and popovers grow out of what opened them: a clip that springs open from the anchor corner (Menu::origin, Popover::anchor) while the surface fades in and the items fade in 25 ms apart (Menu::stagger). The content keeps its final layout. The left one opens downward from its top left corner; the right one upward from its bottom right corner.",
                 column()
                     .items_start()
                     .child(Button::new("stagger-again", "Replay").icon("refresh").on_click(click(cx, |this: &mut Demos, _| this.stagger_key += 1)))
                     .child(
-                        Menu::new(("stagger-menu", stagger))
-                            .width(240.)
-                            .item(MenuItem::new(("st", 0usize), "Rename").icon("pen"))
-                            .item(MenuItem::new(("st", 1usize), "Duplicate").icon("copy"))
-                            .item(MenuItem::new(("st", 2usize), "Export").icon("export"))
-                            .item(MenuItem::new(("st", 3usize), "Pin").icon("star"))
-                            .separator()
-                            .item(MenuItem::new(("st", 4usize), "Delete").icon("trash").danger(true)),
+                        row()
+                            .items_start()
+                            .gap(px(24.))
+                            .child(
+                                Menu::new(("stagger-menu", stagger))
+                                    .width(240.)
+                                    .origin(gpui::Corner::TopLeft)
+                                    .item(MenuItem::new(("st", 0usize), "Rename").icon("pen"))
+                                    .item(MenuItem::new(("st", 1usize), "Duplicate").icon("copy"))
+                                    .item(MenuItem::new(("st", 2usize), "Export").icon("export"))
+                                    .item(MenuItem::new(("st", 3usize), "Pin").icon("star"))
+                                    .separator()
+                                    .item(MenuItem::new(("st", 4usize), "Delete").icon("trash").danger(true)),
+                            )
+                            .child(
+                                Menu::new(("reveal-up-menu", stagger))
+                                    .width(220.)
+                                    .origin(gpui::Corner::BottomRight)
+                                    .item(MenuItem::new(("ru", 0usize), "Attach file").icon("clip"))
+                                    .item(MenuItem::new(("ru", 1usize), "Paste image").icon("copy"))
+                                    .item(MenuItem::new(("ru", 2usize), "Mention").icon("chat")),
+                            ),
                     ),
             ))
             .child(demo(

@@ -15,6 +15,10 @@ mod fab_menu;
 mod feedback;
 mod icon;
 mod image_cropper;
+#[cfg(feature = "json")]
+mod json;
+#[cfg(feature = "json")]
+pub use json::JsonView;
 mod keys;
 mod lists;
 mod markdown;
@@ -37,6 +41,7 @@ mod selectable;
 mod setting_row;
 mod sheets;
 mod slider;
+mod status;
 mod suggest;
 mod surfaces;
 mod switch;
@@ -83,6 +88,7 @@ pub use selectable::*;
 pub use setting_row::*;
 pub use sheets::*;
 pub use slider::*;
+pub use status::*;
 pub use suggest::*;
 pub use surfaces::*;
 pub use switch::*;

@@ -1,22 +1,42 @@
 //! Rows for side panels: file trees, change lists and tab strips.
 
 use std::f32::consts::FRAC_PI_2;
+use std::ops::Range;
 use std::rc::Rc;
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
     AnyElement, AnyView, App, ClickEvent, ElementId, Entity, FontWeight, Hsla, InteractiveElement,
-    IntoElement, MouseButton, ParentElement, RenderOnce, SharedString, StatefulInteractiveElement,
-    Styled, Window, div, px,
+    IntoElement, MouseButton, ParentElement, Pixels, Point, RenderOnce, ScrollHandle,
+    SharedString, StatefulInteractiveElement, Styled, Window, div, px,
 };
 
 use super::{ChangeHandler, ClickHandler, Icon, RoundedExt, Tooltip, all, child_id};
 use crate::interaction::{interactive, keyboard_focus, state_layer, use_interaction};
 use crate::motion::{Spring, animate_color, animate_f32, key};
-use crate::theme::{MONO_FONT_FAMILY, Theme, alpha, font_family};
+use crate::theme::{MONO_FONT_FAMILY, Scheme, Theme, alpha, font_family};
 
 /// Indentation per tree level.
 const TREE_INDENT: f32 = 14.;
+
+/// La parte de una etiqueta que coincide con la búsqueda, en negrita y el primario
+/// (como [`super::MenuItem::label_highlights`]).
+fn highlighted_label(scheme: &Scheme, label: SharedString, ranges: &[Range<usize>]) -> AnyElement {
+    if ranges.is_empty() {
+        return label.into_any_element();
+    }
+    let style = gpui::HighlightStyle {
+        color: Some(scheme.primary),
+        font_weight: Some(FontWeight(700.)),
+        ..Default::default()
+    };
+    let ranges: Vec<_> = ranges
+        .iter()
+        .filter(|r| r.end <= label.len() && label.is_char_boundary(r.start) && label.is_char_boundary(r.end))
+        .map(|r| (r.clone(), style))
+        .collect();
+    gpui::StyledText::new(label).with_highlights(ranges).into_any_element()
+}
 
 /// File tree row: a 30 px pill indented 14 px per level, with indent guides, a chevron that
 /// turns for folders and a colored icon.
@@ -34,6 +54,7 @@ pub struct TreeRow {
     guides: bool,
     tooltip: Option<SharedString>,
     trailing: Option<AnyElement>,
+    highlights: Vec<Range<usize>>,
     on_click: Option<ClickHandler>,
 }
 
@@ -52,6 +73,7 @@ impl TreeRow {
             guides: true,
             tooltip: None,
             trailing: None,
+            highlights: Vec::new(),
             on_click: None,
         }
     }
@@ -109,6 +131,13 @@ impl TreeRow {
     /// Content at the end of the row (e.g. the folder of a search result).
     pub fn trailing(mut self, el: impl IntoElement) -> Self {
         self.trailing = Some(el.into_any_element());
+        self
+    }
+
+    /// Byte ranges of the label to emphasize (the part matching a query), in bold and the
+    /// primary color. See [`super::match_ranges`].
+    pub fn label_highlights(mut self, ranges: Vec<Range<usize>>) -> Self {
+        self.highlights = ranges;
         self
     }
 
@@ -204,7 +233,7 @@ impl RenderOnce for TreeRow {
                     .overflow_hidden()
                     .text_ellipsis()
                     .opacity(opacity)
-                    .child(self.label),
+                    .child(highlighted_label(&s, self.label, &self.highlights)),
             )
             .children(self.trailing);
         if let Some(text) = self.tooltip {
@@ -220,14 +249,22 @@ impl RenderOnce for TreeRow {
 
 /// Two-line list row (the change list): a square badge whose corners open on hover, a title,
 /// a subtitle and trailing content; the row's corners tighten from 20 to 12 px on hover.
+///
+/// [`ListItem::selected`] fills it with the secondary container and squares its corners, both
+/// with springs; [`ListItem::overline`] and [`ListItem::supporting`] add the M3 three-line
+/// texts, and [`ListItem::hover_actions`] shows actions only while the row is hovered.
 #[derive(IntoElement)]
 pub struct ListItem {
     id: ElementId,
     title: SharedString,
     subtitle: Option<SharedString>,
+    overline: Option<SharedString>,
+    supporting: Option<SharedString>,
     badge: Option<(SharedString, Hsla, Hsla)>,
     leading: Option<AnyElement>,
     trailing: Option<AnyElement>,
+    hover_actions: Vec<AnyElement>,
+    selected: bool,
     tooltip: Option<SharedString>,
     on_click: Option<ClickHandler>,
 }
@@ -238,12 +275,45 @@ impl ListItem {
             id: id.into(),
             title: title.into(),
             subtitle: None,
+            overline: None,
+            supporting: None,
             badge: None,
             leading: None,
             trailing: None,
+            hover_actions: Vec::new(),
+            selected: false,
             tooltip: None,
             on_click: None,
         }
+    }
+
+    /// Selected row (the open file, the current chat): the secondary container and its content
+    /// color, and tighter corners (12 px, 8 px while pressed). Color and shape change with
+    /// springs that settle.
+    pub fn selected(mut self, selected: bool) -> Self {
+        self.selected = selected;
+        self
+    }
+
+    /// Small label above the title (a category, a date), in `on_surface_variant`.
+    pub fn overline(mut self, overline: impl Into<SharedString>) -> Self {
+        self.overline = Some(overline.into());
+        self
+    }
+
+    /// Supporting text under the title (and subtitle), wrapped up to two lines.
+    pub fn supporting(mut self, text: impl Into<SharedString>) -> Self {
+        self.supporting = Some(text.into());
+        self
+    }
+
+    /// Actions (small icon buttons) shown at the end of the row only while it is hovered.
+    /// They are not reachable with Tab while hidden, so keep them shortcuts of actions that
+    /// exist elsewhere.
+    pub fn hover_actions(mut self, actions: impl IntoIterator<Item = impl IntoElement>) -> Self {
+        self.hover_actions
+            .extend(actions.into_iter().map(IntoElement::into_any_element));
+        self
     }
 
     pub fn subtitle(mut self, subtitle: impl Into<SharedString>) -> Self {
@@ -289,17 +359,20 @@ impl RenderOnce for ListItem {
             (st.hovered, st.pressed)
         };
         let active = hovered || pressed;
+        let selected = self.selected;
         let [radius, badge_radius] = crate::motion::animate(
             key(&self.id, "shape"),
             Spring::SPATIAL_FAST,
-            if active { [12., 13.] } else { [20., 9.] },
+            list_item_shape(selected, active, pressed),
             window,
             cx,
         );
         let bg = animate_color(
             key(&self.id, "bg"),
             Spring::EFFECTS,
-            if active {
+            if selected {
+                s.secondary_container
+            } else if active {
                 s.surface_container_highest
             } else {
                 alpha(s.surface_container_highest, 0.)
@@ -307,7 +380,19 @@ impl RenderOnce for ListItem {
             window,
             cx,
         );
-        let layer = state_layer(&self.id, &state, all(px(radius)), s.on_surface, window, cx);
+        let fg = if selected {
+            s.on_secondary_container
+        } else {
+            s.on_surface
+        };
+        // Only animated when it changes: selection changes rarely.
+        let fg = animate_color(key(&self.id, "fg"), Spring::EFFECTS, fg, window, cx);
+        let muted = if selected {
+            s.on_secondary_container
+        } else {
+            s.on_surface_variant
+        };
+        let layer = state_layer(&self.id, &state, all(px(radius)), fg, window, cx);
         let mut row = div()
             .id(self.id.clone())
             .relative()
@@ -319,7 +404,7 @@ impl RenderOnce for ListItem {
             .py(px(4.))
             .rounded(px(radius))
             .bg(bg)
-            .text_color(s.on_surface)
+            .text_color(fg)
             .font_family(font_family())
             .text_size(px(13.))
             .child(layer);
@@ -348,6 +433,18 @@ impl RenderOnce for ListItem {
             .flex_1()
             .min_w_0()
             .line_height(gpui::relative(1.3))
+            .when_some(self.overline, |d, overline| {
+                d.child(
+                    div()
+                        .text_size(px(11.))
+                        .font_weight(FontWeight(500.))
+                        .text_color(muted)
+                        .overflow_hidden()
+                        .whitespace_nowrap()
+                        .text_ellipsis()
+                        .child(overline),
+                )
+            })
             .child(
                 div()
                     .font_weight(FontWeight(500.))
@@ -360,14 +457,31 @@ impl RenderOnce for ListItem {
             text = text.child(
                 div()
                     .text_size(px(11.5))
-                    .text_color(s.outline)
+                    .text_color(if selected { muted } else { s.outline })
                     .overflow_hidden()
                     .whitespace_nowrap()
                     .text_ellipsis()
                     .child(subtitle),
             );
         }
-        row = row.child(text).children(self.trailing);
+        if let Some(supporting) = self.supporting {
+            text = text.child(
+                div()
+                    .text_size(px(12.))
+                    .text_color(muted)
+                    .line_clamp(2)
+                    .child(supporting),
+            );
+        }
+        let actions = (hovered && !self.hover_actions.is_empty()).then(|| {
+            div()
+                .flex()
+                .flex_none()
+                .items_center()
+                .gap(px(2.))
+                .children(self.hover_actions)
+        });
+        row = row.child(text).children(actions).children(self.trailing);
         if let Some(text) = self.tooltip {
             row = row.tooltip(Tooltip::text(text));
         }
@@ -379,6 +493,16 @@ impl RenderOnce for ListItem {
             row = row.on_click(move |e, w, cx| f(e, w, cx));
         }
         row
+    }
+}
+
+/// Row and badge corner radii of a [`ListItem`].
+fn list_item_shape(selected: bool, active: bool, pressed: bool) -> [f32; 2] {
+    match (selected, active) {
+        (true, _) if pressed => [8., 13.],
+        (true, _) => [12., 13.],
+        (false, true) => [12., 13.],
+        (false, false) => [20., 9.],
     }
 }
 
@@ -443,7 +567,20 @@ pub struct TabStrip {
     on_select: Option<ChangeHandler<SharedString>>,
     on_close: Option<ChangeHandler<SharedString>>,
     on_rename: Option<ChangeHandler<SharedString>>,
+    on_context: Option<ContextHandler>,
 }
+
+/// What a [`TabStrip`] keeps between frames: its scroll, the selected tab it last brought
+/// into view and for how many more frames it keeps doing so.
+#[derive(Default)]
+struct StripScroll {
+    handle: ScrollHandle,
+    shown: Option<SharedString>,
+    frames: u8,
+}
+
+/// A right click on a tab: its key and where the pointer is (window coordinates).
+type ContextHandler = Rc<dyn Fn(SharedString, Point<Pixels>, &mut Window, &mut App)>;
 
 impl TabStrip {
     pub fn new(id: impl Into<ElementId>) -> Self {
@@ -457,6 +594,7 @@ impl TabStrip {
             on_select: None,
             on_close: None,
             on_rename: None,
+            on_context: None,
         }
     }
 
@@ -512,11 +650,38 @@ impl TabStrip {
         self.on_rename = Some(Rc::new(f));
         self
     }
+
+    /// Called on a right click on a tab, with where the pointer is: show a context menu.
+    pub fn on_context(mut self, f: impl Fn(SharedString, Point<Pixels>, &mut Window, &mut App) + 'static) -> Self {
+        self.on_context = Some(Rc::new(f));
+        self
+    }
 }
 
 impl RenderOnce for TabStrip {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let s = *Theme::of(cx);
+        // A newly selected tab (a file just opened, a click on a half-hidden one) scrolls into
+        // view; otherwise the strip keeps the user's scroll. GPUI scrolls with the strip's
+        // bounds from the frame before, so it is asked again on the next frame: the controls
+        // around the strip may have changed with the selection.
+        let scroll = window.use_keyed_state(key(&self.id, "scroll"), cx, |_, _| StripScroll::default());
+        let handle = scroll.read(cx).handle.clone();
+        if scroll.read(cx).shown != self.selected {
+            let selected = self.selected.clone();
+            scroll.update(cx, |scroll, _| {
+                scroll.shown = selected;
+                scroll.frames = 2;
+            });
+        }
+        if scroll.read(cx).frames > 0 {
+            let index = self.tabs.iter().position(|tab| Some(&tab.key) == self.selected.as_ref());
+            if let Some(index) = index {
+                handle.scroll_to_item(index);
+            }
+            scroll.update(cx, |scroll, _| scroll.frames -= 1);
+            crate::motion::request_animation_frame(window);
+        }
         let mut list = div()
             .id(child_id(&self.id, "list"))
             .flex()
@@ -524,7 +689,8 @@ impl RenderOnce for TabStrip {
             .min_w_0()
             .items_center()
             .gap(px(2.))
-            .overflow_x_scroll();
+            .overflow_x_scroll()
+            .track_scroll(&handle);
         for (i, tab) in self.tabs.into_iter().enumerate() {
             let id = ElementId::NamedInteger(format!("{}-tab", self.id).into(), i as u64);
             let state = use_interaction(&id, window, cx);
@@ -621,6 +787,21 @@ impl RenderOnce for TabStrip {
                 el = el.tooltip(Tooltip::text(text));
             }
             let mut el = interactive(el, &state, true, false);
+            // A middle click closes a closable tab, as in browsers and editors.
+            if let (true, Some(f)) = (tab.closable, self.on_close.clone()) {
+                let key = tab.key.clone();
+                el = el.on_mouse_down(MouseButton::Middle, move |_, w, cx| {
+                    cx.stop_propagation();
+                    f(key.clone(), w, cx)
+                });
+            }
+            if let Some(f) = self.on_context.clone() {
+                let key = tab.key.clone();
+                el = el.on_mouse_down(MouseButton::Right, move |e, w, cx| {
+                    cx.stop_propagation();
+                    f(key.clone(), e.position, w, cx)
+                });
+            }
             let (select, rename) = (self.on_select.clone(), self.on_rename.clone());
             let key = tab.key.clone();
             el = el.on_click(move |e, w, cx| {
@@ -646,5 +827,20 @@ impl RenderOnce for TabStrip {
             .children(self.leading)
             .child(list)
             .children(self.trailing)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_selected_row_keeps_its_tighter_corners() {
+        assert_eq!(list_item_shape(false, false, false), [20., 9.]);
+        assert_eq!(list_item_shape(false, true, false), [12., 13.]);
+        assert_eq!(list_item_shape(true, false, false), [12., 13.]);
+        assert_eq!(list_item_shape(true, true, false), [12., 13.]);
+        // Pressing a selected row tightens it further.
+        assert_eq!(list_item_shape(true, true, true), [8., 13.]);
     }
 }

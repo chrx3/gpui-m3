@@ -98,7 +98,7 @@ impl RenderOnce for SettingRow {
                 div()
                     .text_size(px(12.))
                     .line_height(px(17.))
-                    .text_color(s.outline)
+                    .text_color(s.on_surface_variant)
                     .child(description),
             );
         }

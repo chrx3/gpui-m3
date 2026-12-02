@@ -1,15 +1,17 @@
 //! Drag to reorder: rows you can pick up with the pointer and drop elsewhere in their group,
 //! with an insertion line and the other rows sliding into place.
 
+use std::cell::RefCell;
 use std::collections::HashMap;
 use std::rc::Rc;
 use std::time::Instant;
 
 use gpui::prelude::FluentBuilder as _;
+use gpui::InteractiveElement as _;
 use gpui::{
-    AnyElement, App, Bounds, ElementId, FontWeight, IntoElement, MouseButton, MouseDownEvent,
-    MouseMoveEvent, MouseUpEvent, ParentElement, Pixels, RenderOnce, SharedString, Styled, Window,
-    canvas, div, px,
+    AnyElement, App, Bounds, ElementId, Entity, FontWeight, IntoElement, MouseButton, MouseDownEvent,
+    MouseMoveEvent, MouseUpEvent, ParentElement, Pixels, Point, RenderOnce, SharedString, Styled,
+    Window, canvas, div, px,
 };
 
 use super::{RoundedExt, all, shadow_pop};
@@ -70,10 +72,47 @@ enum Entry {
         key: SharedString,
         group: usize,
         content: AnyElement,
+        /// The row starts its own drag from a [`GrabHandle`] inside it, so the list does not
+        /// hit-test it by the bounds it recorded.
+        own_press: bool,
     },
 }
 
+/// Lets a row's content say which part of it picks the row up. Wrap the grab area (a project
+/// header, say) with [`GrabHandle::wrap`]: a press there starts the drag for exactly this row,
+/// decided by what is under the pointer and not by recorded bounds, which can lag the layout when
+/// lists are nested or rows change height.
+#[derive(Clone)]
+pub struct GrabHandle {
+    index: usize,
+    state: Rc<RefCell<Option<Entity<ReorderState>>>>,
+}
+
+impl GrabHandle {
+    pub fn wrap(&self, content: impl IntoElement) -> gpui::Div {
+        let state = self.state.clone();
+        let index = self.index;
+        div()
+            .on_mouse_down(MouseButton::Left, move |e: &MouseDownEvent, _, cx| {
+                if let Some(state) = state.borrow().as_ref() {
+                    state.update(cx, |s, _| {
+                        s.drag = Some(Drag {
+                            from: index,
+                            y0: e.position.y,
+                            moved: false,
+                            target: None,
+                        })
+                    });
+                }
+            })
+            .child(content)
+    }
+}
+
 type ReorderHandler = Rc<dyn Fn(ReorderEvent, &mut Window, &mut App)>;
+type DragPosHandler = Rc<dyn Fn(Option<(usize, Point<Pixels>)>, &mut Window, &mut App)>;
+type DropOutsideHandler = Rc<dyn Fn(usize, Point<Pixels>, &mut Window, &mut App)>;
+type OutsideWhen = Rc<dyn Fn(&App) -> bool>;
 
 /// A list whose rows can be reordered by dragging, within their group (favorites stay with
 /// favorites). Each row needs a stable key; the order is yours: apply the [`ReorderEvent`] from
@@ -91,6 +130,10 @@ pub struct ReorderList {
     moved: Option<(ReorderEvent, u64)>,
     held: Option<(usize, Option<(usize, bool)>)>,
     on_reorder: Option<ReorderHandler>,
+    on_drag_pos: Option<DragPosHandler>,
+    on_drop_outside: Option<DropOutsideHandler>,
+    outside_when: Option<OutsideWhen>,
+    handoff: Rc<RefCell<Option<Entity<ReorderState>>>>,
 }
 
 impl ReorderList {
@@ -103,6 +146,10 @@ impl ReorderList {
             moved: None,
             held: None,
             on_reorder: None,
+            on_drag_pos: None,
+            on_drop_outside: None,
+            outside_when: None,
+            handoff: Rc::default(),
         }
     }
 
@@ -118,6 +165,33 @@ impl ReorderList {
             key: key.into(),
             group,
             content: content.into_any_element(),
+            own_press: false,
+        });
+        self
+    }
+
+    /// Like [`ReorderList::row`], but the row is picked up only from the part of its content
+    /// that `build` wraps with [`GrabHandle::wrap`] (the rest keeps its own clicks and drags).
+    pub fn row_with(
+        mut self,
+        key: impl Into<SharedString>,
+        group: usize,
+        build: impl FnOnce(&GrabHandle) -> AnyElement,
+    ) -> Self {
+        let index = self
+            .entries
+            .iter()
+            .filter(|e| matches!(e, Entry::Row { .. }))
+            .count();
+        let handle = GrabHandle {
+            index,
+            state: self.handoff.clone(),
+        };
+        self.entries.push(Entry::Row {
+            key: key.into(),
+            group,
+            content: build(&handle),
+            own_press: true,
         });
         self
     }
@@ -169,6 +243,36 @@ impl ReorderList {
         self.on_reorder = Some(Rc::new(f));
         self
     }
+
+    /// Reports the pointer while a row is being dragged: `Some((row, position))` on every move
+    /// and `None` when the drag ends (dropped or cancelled). It lets the host highlight a drop
+    /// target outside this list (a folder header, another list).
+    pub fn on_drag_pos(
+        mut self,
+        f: impl Fn(Option<(usize, Point<Pixels>)>, &mut Window, &mut App) + 'static,
+    ) -> Self {
+        self.on_drag_pos = Some(Rc::new(f));
+        self
+    }
+
+    /// Called when a dragged row is released over no row of its own group (so it is not a
+    /// reorder): the row index and where the pointer was. The host decides what that means, e.g.
+    /// moving the row into whichever folder is under the pointer.
+    pub fn on_drop_outside(
+        mut self,
+        f: impl Fn(usize, Point<Pixels>, &mut Window, &mut App) + 'static,
+    ) -> Self {
+        self.on_drop_outside = Some(Rc::new(f));
+        self
+    }
+
+    /// Asked on release: when it returns true the drop goes to [`ReorderList::on_drop_outside`]
+    /// even if the pointer is over a row of this list (the host knows it is over another drop
+    /// zone, e.g. a folder, and that wins over a reorder).
+    pub fn outside_when(mut self, f: impl Fn(&App) -> bool + 'static) -> Self {
+        self.outside_when = Some(Rc::new(f));
+        self
+    }
 }
 
 #[derive(IntoElement)]
@@ -193,6 +297,16 @@ impl RenderOnce for ReorderList {
         let state =
             window.use_keyed_state(key(&self.id, "reorder"), cx, |_, _| ReorderState::default());
         let reduced = MotionSettings::get(cx).reduced;
+        *self.handoff.borrow_mut() = Some(state.clone());
+        let presses: Rc<Vec<bool>> = Rc::new(
+            self.entries
+                .iter()
+                .filter_map(|e| match e {
+                    Entry::Row { own_press, .. } => Some(*own_press),
+                    Entry::Header(_) => None,
+                })
+                .collect(),
+        );
         // Rows as (key, group), in order, for the pointer listeners.
         let rows: Rc<Vec<(SharedString, usize)>> = Rc::new(
             self.entries
@@ -318,6 +432,9 @@ impl RenderOnce for ReorderList {
         }
 
         let on_reorder = self.on_reorder;
+        let on_drag_pos = self.on_drag_pos;
+        let on_drop_outside = self.on_drop_outside;
+        let outside_when = self.outside_when;
         let grab = self.grab;
         let listener = {
             let state = state.clone();
@@ -326,14 +443,16 @@ impl RenderOnce for ReorderList {
                 move |_, _, window, _| {
                     let st = state.clone();
                     let rows_down = rows.clone();
+                    let presses_down = presses.clone();
                     window.on_mouse_event(move |e: &MouseDownEvent, phase, _, cx| {
                         if !phase.bubble() || e.button != MouseButton::Left {
                             return;
                         }
                         let hit = {
                             let s = st.read(cx);
-                            rows_down.iter().position(|(k, _)| {
-                                s.bounds.get(k).is_some_and(|b| {
+                            rows_down.iter().enumerate().position(|(i, (k, _))| {
+                                !presses_down[i]
+                                    && s.bounds.get(k).is_some_and(|b| {
                                     b.contains(&e.position)
                                         && grab.is_none_or(|h| e.position.y < b.origin.y + h)
                                 })
@@ -352,7 +471,8 @@ impl RenderOnce for ReorderList {
                     });
                     let st = state.clone();
                     let rows_move = rows.clone();
-                    window.on_mouse_event(move |e: &MouseMoveEvent, phase, _, cx| {
+                    let pos_move = on_drag_pos.clone();
+                    window.on_mouse_event(move |e: &MouseMoveEvent, phase, window, cx| {
                         if !phase.bubble() {
                             return;
                         }
@@ -366,6 +486,9 @@ impl RenderOnce for ReorderList {
                                 s.drag = None;
                                 cx.notify();
                             });
+                            if moved && let Some(f) = &pos_move {
+                                f(None, window, cx);
+                            }
                             return;
                         }
                         if !moved && (e.position.y - y0).abs() < px(DRAG_THRESHOLD) {
@@ -388,11 +511,17 @@ impl RenderOnce for ReorderList {
                             }
                             cx.notify();
                         });
+                        if let Some(f) = &pos_move {
+                            f(Some((from, e.position)), window, cx);
+                        }
                     });
                     let st = state.clone();
                     let rows_up = rows.clone();
                     let on_reorder = on_reorder.clone();
-                    window.on_mouse_event(move |_: &MouseUpEvent, phase, window, cx| {
+                    let pos_up = on_drag_pos.clone();
+                    let outside = on_drop_outside.clone();
+                    let elsewhere = outside_when.clone();
+                    window.on_mouse_event(move |e: &MouseUpEvent, phase, window, cx| {
                         if !phase.bubble() {
                             return;
                         }
@@ -405,9 +534,23 @@ impl RenderOnce for ReorderList {
                         if !drag.moved {
                             return;
                         }
+                        // Ask before telling the host the drag is over: it clears its own state then.
+                        let go_outside = elsewhere.as_ref().is_some_and(|f| f(&*cx));
+                        if let Some(f) = &pos_up {
+                            f(None, window, cx);
+                        }
                         // The release ends a drag: it must not click the row under it.
                         cx.stop_propagation();
+                        if go_outside {
+                            if let Some(f) = &outside {
+                                f(drag.from, e.position, window, cx);
+                            }
+                            return;
+                        }
                         let Some((over, after)) = drag.target else {
+                            if let Some(f) = &outside {
+                                f(drag.from, e.position, window, cx);
+                            }
                             return;
                         };
                         let to = drop_index(drag.from, over, after);

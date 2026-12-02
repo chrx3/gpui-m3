@@ -1,11 +1,118 @@
 # Changelog
 
-## Sin publicar / Unreleased
+## 0.2.6 — 2026-11-25
 
-Arreglos encontrados al usar la librería en Atic Code / Fixes found while using the library in Atic Code
+Esfuerzo que se arrastra, botón de error, filas y paleta con más contexto / A draggable effort control, an error button, and richer rows and palette
 
 ### Español
 
+- **Nuevo:** StopSlider::draggable: se presiona en cualquier punto del control y se arrastra para elegir la parada que queda bajo el puntero. Los eventos del mouse se escuchan a nivel de ventana, así que el arrastre sigue si el puntero sale del control y termina al soltar o si ya no hay botón presionado
+- **Nuevo:** StopSlider::fill: las paradas se reparten el ancho y el control mide 40 px de alto, para una fila propia fácil de agarrar
+- **Nuevo:** IconButton::danger: el botón tonal usa el contenedor de error y su color de contenido, para acciones que interrumpen o destruyen algo (detener, borrar). Junto con hover_morph pasa de círculo a cuadrado redondeado al pasar el mouse
+- **Nuevo:** MenuItem::min_h (alto mínimo de la fila), MenuItem::tooltip (texto completo de una fila cortada con elipsis) y MenuItem::risk (medidor de cuatro bloques, el último en color de error)
+- **Nuevo:** LinearProgress::danger: la barra se llena con el color de error, para un medidor que pasó su límite
+- **Nuevo:** CommandPalette: Command::section (cabecera de grupo) y Command::sublabel (segunda línea), CommandPalette::clear_label (botón «Borrar filtro» en el vacío) y CommandPalette::key_hints (pie con atajos)
+- **Nuevo:** Menu::pin_to_anchor: la fila «atrás», la cabecera y el pie quedan del lado del ancla (bajo la lista si el menú abre hacia arriba, sobre ella si abre hacia abajo), así que no cambian de lugar cuando la lista crece o se achica
+- **Nuevo:** Popover y BottomSheet: header y footer fijos fuera del scroll, y pin_to_anchor para dejarlos del lado del ancla (como en Menu)
+- **Nuevo:** IconTabs::labeled: todas las pestañas muestran su nombre junto al ícono y se reparten el ancho por igual
+
+### English
+
+- **New:** StopSlider::draggable: press anywhere on the control and drag to pick the stop under the pointer. Mouse events are listened to at window level, so the drag keeps going if the pointer leaves the control and ends on release or when no button is pressed any more
+- **New:** StopSlider::fill: the stops share the width and the control is 40 px tall, for a row of its own that is easy to grab
+- **New:** IconButton::danger: the tonal button uses the error container and its content color, for actions that interrupt or destroy something (stop, delete). With hover_morph it goes from a circle to a rounded square on hover
+- **New:** MenuItem::min_h (minimum row height), MenuItem::tooltip (the full text of a row cut with an ellipsis) and MenuItem::risk (a four-block meter, the last level in the error color)
+- **New:** LinearProgress::danger: the bar fills with the error color, for a meter that went over its limit
+- **New:** CommandPalette: Command::section (group heading) and Command::sublabel (second line), CommandPalette::clear_label (a «Clear filter» button in the empty state) and CommandPalette::key_hints (a footer with shortcuts)
+- **New:** Menu::pin_to_anchor: the back row, the header and the footer stay on the anchor side (under the list when the menu opens upward, above it when it opens downward), so they do not move when the list grows or shrinks
+- **New:** Popover and BottomSheet: a fixed header and footer outside the scroll, and pin_to_anchor to keep them on the anchor side (as in Menu)
+- **New:** IconTabs::labeled: every tab shows its name next to the icon and they share the width equally
+
+## 0.2.5 — 2026-11-17
+
+Estados, foco y área de clic según M3 / States, focus and click area by M3
+
+### Español
+
+- **Corregido:** Markdown: el código en línea va en un contenedor surface_container_highest con esquinas de 4 px y 4 px de margen a los lados (con borde outline_variant si casi no se distingue de surface); antes era un fondo surface_container_high pegado al texto que en oscuro apenas se veía. La selección se pinta encima del contenedor y bajo el texto, sin el velo que lo teñía. Nuevo selectable_block_under para pintar bajo la selección
+- **Corregido:** Capa de estado: el estado más fuerte reemplaza al anterior en vez de sumarse. Presionar llega al 10 % (antes la onda al 14 % se sumaba al 8 % del hover); la onda se sigue viendo, pero la capa no pasa del 10 %. Constantes HOVER_OPACITY, FOCUS_OPACITY, PRESSED_OPACITY y DRAGGED_OPACITY en interaction
+- **Nuevo:** Capa de foco del 10 % con el foco de teclado, junto al anillo, en todo componente que usa keyboard_focus y state_layer con el mismo id (botones, chips, grupos de botones, barras de herramientas, menú del FAB, filas de opciones)
+- **Corregido:** Anillo de foco: 3 px de grosor, 2 px de separación y color secondary (antes 2 px, casi pegado y en primary)
+- **Nuevo:** IconButton::target: un área de clic mínima (p. ej. px(40.)) centrada en el botón, que toma el hover, la presión y el clic sin cambiar lo dibujado ni su espacio en el layout. Es opcional: en barras densas el área extra taparía al vecino
+- **Nuevo:** NavItem::height: alto de fila propio; px(40.) le da a una lista lateral (como Ajustes) el área de clic de 40 px de M3 con el texto y el ícono normales
+
+### English
+
+- **Fixed:** Markdown: inline code sits in a surface_container_highest container with 4 px corners and 4 px of room on each side (with an outline_variant border when it barely stands out from surface); it used to be a surface_container_high background tight around the text that barely showed in dark mode. The selection is painted over the container and under the text, without the wash that tinted it. New selectable_block_under to paint under the selection
+- **Fixed:** State layer: the strongest state replaces the others instead of adding up. Pressing reaches 10 % (the 14 % ripple used to add to the 8 % hover); the ripple still shows, but the layer never goes past 10 %. HOVER_OPACITY, FOCUS_OPACITY, PRESSED_OPACITY and DRAGGED_OPACITY constants in interaction
+- **New:** A 10 % focus layer with keyboard focus, next to the ring, in every component that uses keyboard_focus and state_layer with the same id (buttons, chips, button groups, toolbars, the FAB menu, choice rows)
+- **Fixed:** Focus ring: 3 px thick, 2 px away from the component, in the secondary color (it was 2 px, almost touching, in primary)
+- **New:** IconButton::target: a minimum click area (e.g. px(40.)) centered on the button that takes the hover, the press and the click without changing what is drawn or its room in the layout. It is opt-in: in dense toolbars the extra area would cover the neighbor
+- **New:** NavItem::height: a row height of its own; px(40.) gives a side list (like Settings) the M3 40 px click area with the regular text and icon
+
+## 0.2.4 — 2026-11-14
+
+Movimiento que se asienta / Motion that settles
+
+### Español
+
+- **Nuevo:** Shape::ambient(false): la respiración, el giro y la deriva se quedan en su pose y no piden cuadros, como con la ventana atrás; con true siguen desde esa pose, sin salto. Para que una pantalla en reposo deje de redibujarse
+- **Nuevo:** motion::entrance_since: una entrada con el reloj de quien llama (cuándo llegó un mensaje), que no se repite al volver a dibujar el elemento (una fila de una lista que vuelve a la vista) y pide cuadros solo hasta asentarse
+- **Mejorado:** Con frame-stats, take_frame_requests también dice qué elemento pidió más cuadros desde cada línea (`archivo:línea [id ×n]`): una línea sirve a todas las filas de una lista y lo que hay que encontrar es la fila. motion::request_animation_frame pide un cuadro y lo cuenta ahí, para las animaciones propias de una app
+
+### English
+
+- **New:** Shape::ambient(false): breathing, spin and drift hold their pose and request no frames, as with the window in the background; with true they resume from that pose without a jump. Lets a screen at rest stop redrawing
+- **New:** motion::entrance_since: an entrance on the caller's clock (when a message arrived) that does not replay when the element is drawn again (a list row scrolled back into view) and requests frames only until it settles
+- **Improved:** With frame-stats, take_frame_requests also names the element that requested the most frames from each call site (`file:line [id ×n]`): one call site serves every row of a list, and the row is what you need to find. motion::request_animation_frame requests a frame and counts it there, for an app's own animations
+
+## 0.2.3 — 2026-11-14
+
+Menús que crecen desde su origen / Menus that grow from where they open
+
+### Español
+
+- **Mejorado:** Menu y Popover entran creciendo desde lo que los abrió: un recorte que se abre con el resorte espacial rápido desde el borde o la esquina del ancla, con fundido; el contenido no se reacomoda y se asienta en ~0,25 s. Los ítems escalonados ahora solo se funden
+- **Nuevo:** Menu::origin y Popover::origin (la esquina junto al ancla), y reveal / reveal_at con RevealOrigin para revelar cualquier superficie, también al cerrarse (encoge hacia el ancla con la salida de motion::presence)
+
+### English
+
+- **Improved:** Menu and Popover now enter growing out of what opened them: a clip that springs open from the anchor's edge or corner with the fast spatial spring, with a fade; the content never reflows and it settles in ~0.25 s. Staggered items now only fade in
+- **New:** Menu::origin and Popover::origin (the corner next to the anchor), and reveal / reveal_at with RevealOrigin to reveal any surface, also when it closes (it shrinks back toward the anchor with motion::presence's exit)
+
+## 0.2.2 — 2026-11-14
+
+Indicador que se desliza, texto que entra y esquinas limpias / A sliding indicator, fading-in text and clean corners
+
+### Español
+
+- **Nuevo:** NavItem::indicator(false): la fila no dibuja su propio indicador de elegida, para que el contenedor pinte uno compartido que se desliza entre filas (como el del riel de navegación)
+- **Nuevo:** Markdown::fade_tail: mientras llega en vivo, los trozos recién llegados del último párrafo entran con un fundido; la opacidad la calcula quien llama con la hora de llegada de cada trozo, sin pedir cuadros propios
+- **Corregido:** DiffView: el fondo rojo o verde de la primera y la última fila ya no sobresale por las esquinas redondeadas (GPUI recorta en rectángulo); lo mismo con «Mostrar todo» de DiffView y CodeOutput y con el encabezado de las tablas de Markdown
+
+### English
+
+- **New:** NavItem::indicator(false): the row draws no selected indicator of its own, so the container can paint a shared one that slides between rows (like a navigation rail's)
+- **New:** Markdown::fade_tail: while streaming, the chunks that just arrived in the last paragraph fade in; the caller computes the opacity from each chunk's arrival time, with no frames of its own
+- **Fixed:** DiffView: the red or green background of the first and last rows no longer shows past the rounded corners (GPUI clips to a rectangle); the same for DiffView's and CodeOutput's "Show all" and Markdown tables' header
+
+## 0.2.1 — 2026-11-14
+
+Estados, marcas y salida de herramientas / States, marks and tool output
+
+### Español
+
+- **Nuevo:** StatusMark: una marca de estado (pendiente, corriendo, hecho, fallido, esperando) que cambia de forma una sola vez con el resorte espacial rápido y se queda quieta; mientras corre deja el hueco para el indicador de carga o lo dibuja con spinner(true)
+- **Nuevo:** EmptyState: estado vacío con una forma héroe quieta (o que cambia al pasar el mouse con breathe_on_hover), ícono, título, texto y acciones
+- **Nuevo:** WavyProgress::still y WavyCircularProgress::still: onda quieta que no pide cuadros continuos, más color y track_color; Ring::color, track_color y warn_at, y LoadingIndicator::color
+- **Nuevo:** ShimmerText (texto con brillo a 15 fps, quieto con movimiento reducido), PageIndicator y motion::Enter con shared_axis y stagger
+- **Nuevo:** CodeOutput::json (ordena e indenta un JSON), max_chars y show_all_label (también en DiffView) para traducir «Show all»; JsonView, un árbol plegable de un serde_json::Value con la feature json
+- **Nuevo:** Botones: Button::busy, Fab::busy, disabled, color y colors, IconButton::icon_swap (el ícono viejo sale girando y el nuevo entra con resorte), ButtonGroupItem::variant y autofocus, y SplitButton::filled, outlined, icon, autofocus y menu
+- **Nuevo:** ListItem::selected (contenedor secundario y esquinas con resorte), overline, supporting y hover_actions; Toolbar::dense y ToolbarItem::custom; ExpandableCard::error y container; Chip::danger
+- **Nuevo:** Theme::scoped (otro esquema solo para una ventana mientras se dibuja) y MotionSettings::sync (sigue el movimiento reducido del sistema y redibuja solo si cambió)
+- **Corregido:** Un botón con autofocus ya no le quita el foco a un campo de texto en el que estás escribiendo, y la selección se ve sobre el código en línea
+- **Mejorado:** LoadingIndicator a 15 fps y las animaciones continuas a 4 fps con la ventana atrás: se ven igual y gastan mucha menos batería
+- **Nuevo:** Button::full_width: un botón del ancho de su contenedor, alineado con las filas de NavItem (para «Nuevo chat» arriba de una lista)
 - **Corregido:** Una onda (ripple) cuyo soltar se perdía (el clic abrió otra ventana o movió el foco) pedía cuadros para siempre y la ventana se redibujaba sin parar (~58 % de un núcleo en reposo). Ahora solo se piden cuadros mientras la onda crece o se desvanece, y pasar el mouse sin botón apretado la suelta
 - **Nuevo:** Menu::footer: contenido fijo bajo los ítems. En un menú que abre hacia arriba, un buscador o pestañas ahí no se mueven mientras la lista crece o se achica
 - **Corregido:** El carrusel multi-browse terminaba con el último ítem en el puesto chico, donde no se lee; ahora llega hasta dejarlo en el puesto mediano
@@ -17,6 +124,17 @@ Arreglos encontrados al usar la librería en Atic Code / Fixes found while using
 
 ### English
 
+- **New:** StatusMark: a status mark (pending, running, done, failed, waiting) that morphs once with the fast spatial spring and then holds still; while running it leaves room for a loading indicator, or draws one with spinner(true)
+- **New:** EmptyState: an empty state with a still hero shape (or one that morphs on hover with breathe_on_hover), an icon, a title, text and actions
+- **New:** WavyProgress::still and WavyCircularProgress::still: a still wave that requests no continuous frames, plus color and track_color; Ring::color, track_color and warn_at, and LoadingIndicator::color
+- **New:** ShimmerText (shimmering text at 15 fps, still with reduced motion), PageIndicator, and motion::Enter with shared_axis and stagger
+- **New:** CodeOutput::json (pretty prints JSON), max_chars and show_all_label (also on DiffView) to translate "Show all"; JsonView, a foldable tree of a serde_json::Value with the json feature
+- **New:** Buttons: Button::busy, Fab::busy, disabled, color and colors, IconButton::icon_swap (the old icon spins out and the new one springs in), ButtonGroupItem::variant and autofocus, and SplitButton::filled, outlined, icon, autofocus and menu
+- **New:** ListItem::selected (secondary container and corners with springs), overline, supporting and hover_actions; Toolbar::dense and ToolbarItem::custom; ExpandableCard::error and container; Chip::danger
+- **New:** Theme::scoped (another scheme for one window while it draws) and MotionSettings::sync (follows the system's reduced motion and redraws only when it changed)
+- **Fixed:** A button with autofocus no longer steals the focus from a text field you are typing in, and the selection shows over inline code
+- **Improved:** LoadingIndicator at 15 fps and continuous animations at 4 fps with the window in the background: they look the same and cost far less battery
+- **New:** Button::full_width: a button as wide as its container, aligned with the NavItem rows (for "New chat" above a list)
 - **Fixed:** A ripple whose release got lost (the press opened another window or moved focus) requested frames forever and the window kept redrawing (~58 % of a core at rest). Frames are now requested only while the ripple grows or fades, and moving the pointer over the component with no button held releases it
 - **New:** Menu::footer: fixed content below the items. In a menu that opens upward, a filter field or tabs there stay put while the list grows or shrinks
 - **Fixed:** The multi-browse carousel ended with the last item in the small slot, where it cannot be read; it now scrolls until the last item sits in the medium slot

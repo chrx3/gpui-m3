@@ -4,8 +4,8 @@ use std::rc::Rc;
 
 use gpui::{
     AnyElement, App, ClickEvent, ElementId, FontWeight, InteractiveElement, IntoElement,
-    ParentElement, RenderOnce, SharedString, StatefulInteractiveElement, Styled, Window, div, px,
-    relative,
+    ParentElement, Pixels, RenderOnce, SharedString, StatefulInteractiveElement, Styled, Window,
+    div, px, relative,
 };
 
 use super::{ChangeHandler, ClickHandler, Icon, RoundedExt, all};
@@ -24,13 +24,16 @@ pub struct NavItem {
     leading: Option<AnyElement>,
     trailing: Option<AnyElement>,
     selected: bool,
+    indicator: bool,
     dense: bool,
     muted: bool,
     emphasized: bool,
     large: bool,
+    height: Option<Pixels>,
     tone: Option<Tone>,
     meta: Option<SharedString>,
     group: Option<SharedString>,
+    focusable: bool,
     on_click: Option<ClickHandler>,
 }
 
@@ -43,13 +46,16 @@ impl NavItem {
             leading: None,
             trailing: None,
             selected: false,
+            indicator: true,
             dense: false,
             muted: false,
             emphasized: false,
             large: false,
+            height: None,
             tone: None,
             meta: None,
             group: None,
+            focusable: true,
             on_click: None,
         }
     }
@@ -70,6 +76,14 @@ impl NavItem {
     /// Large row (52 px, 26 px corners), like settings tabs; the icon pops when selected.
     pub fn large(mut self, large: bool) -> Self {
         self.large = large;
+        self
+    }
+
+    /// Row height instead of the one of its size (34 px, 30 px dense, 52 px large); the corners
+    /// stay fully round. `px(40.)` gives a side list (like Settings) the M3 40 px click area
+    /// with the regular text and icon.
+    pub fn height(mut self, height: Pixels) -> Self {
+        self.height = Some(height);
         self
     }
 
@@ -101,6 +115,14 @@ impl NavItem {
         self
     }
 
+    /// Whether the row draws its own selected indicator (on by default). Turn it off when the
+    /// container paints one shared indicator that slides between rows, like a navigation
+    /// rail; the selected row keeps its label color and weight.
+    pub fn indicator(mut self, indicator: bool) -> Self {
+        self.indicator = indicator;
+        self
+    }
+
     /// Dimmed label (archived or inactive rows). Ignored while selected.
     pub fn muted(mut self, muted: bool) -> Self {
         self.muted = muted;
@@ -117,6 +139,12 @@ impl NavItem {
     /// Conversation row (30 px, 13 px text).
     pub fn dense(mut self, dense: bool) -> Self {
         self.dense = dense;
+        self
+    }
+
+    /// false cuando un contenedor ya es la parada de foco (la barra lateral).
+    pub fn focusable(mut self, focusable: bool) -> Self {
+        self.focusable = focusable;
         self
     }
 
@@ -138,6 +166,7 @@ impl RenderOnce for NavItem {
         } else {
             (34., 13.5)
         };
+        let height = self.height.map_or(height, f32::from);
         let (indicator_bg, selected_fg) = match self.tone {
             Some(tone) => tone.colors(&s),
             None => (s.secondary_container, s.on_secondary_container),
@@ -192,7 +221,7 @@ impl RenderOnce for NavItem {
         if let Some(group) = self.group {
             row = row.group(group);
         }
-        if self.selected {
+        if self.selected && self.indicator {
             row = row.child(
                 div()
                     .absolute()
@@ -249,6 +278,10 @@ impl RenderOnce for NavItem {
         }
         let mut row = interactive(row, &state, true, true);
         if let Some(f) = self.on_click {
+            // Parada de Tab con el radio del ítem (GPUI convierte Enter/Espacio en clic).
+            if self.focusable {
+                row = keyboard_focus(row, &self.id, all(radius), false, window, cx);
+            }
             row = row.on_click(move |e, w, cx| f(e, w, cx));
         }
         row
@@ -399,6 +432,7 @@ pub struct IconTabs {
     id: ElementId,
     tabs: Vec<IconTab>,
     selected: usize,
+    labeled: bool,
     on_change: Option<ChangeHandler<usize>>,
 }
 
@@ -412,8 +446,16 @@ impl IconTabs {
             id: id.into(),
             tabs: tabs.into_iter().collect(),
             selected,
+            labeled: false,
             on_change: None,
         }
+    }
+
+    /// Every tab shows its name next to the icon and they share the width equally; the
+    /// selected one is told apart by its color. Use it when the tabs fit with their names.
+    pub fn labeled(mut self, labeled: bool) -> Self {
+        self.labeled = labeled;
+        self
     }
 
     pub fn on_change(mut self, f: impl Fn(usize, &mut Window, &mut App) + 'static) -> Self {
@@ -431,11 +473,12 @@ impl RenderOnce for IconTabs {
             let state = use_interaction(&id, window, cx);
             let hovered = state.read(cx).hovered;
             let on = i == self.selected;
-            // The active one takes the free space (flex-grow 1); the rest stay at 34 px.
+            // The active one takes the free space (flex-grow 1); the rest stay at 34 px,
+            // unless every tab shows its name.
             let grow = animate_f32(
                 key(&id, "grow"),
                 Spring::SPATIAL,
-                if on { 1. } else { 0. },
+                if on || self.labeled { 1. } else { 0. },
                 window,
                 cx,
             );

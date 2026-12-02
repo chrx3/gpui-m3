@@ -11,14 +11,16 @@ use std::rc::Rc;
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    AnyElement, App, ElementId, Font, FontFeatures, FontStyle, FontWeight, Hsla,
+    AnyElement, App, Bounds, ElementId, Font, FontFeatures, FontStyle, FontWeight, Hsla,
     InteractiveElement, InteractiveText, IntoElement, ParentElement, Pixels, RenderOnce,
-    SharedString, StatefulInteractiveElement, StrikethroughStyle, Styled, StyledText, TextRun,
-    Window, canvas, div, px, relative,
+    SharedString, StatefulInteractiveElement, StrikethroughStyle, Styled, StyledText, TextLayout,
+    TextRun, Window, canvas, div, point, px, relative,
 };
 use pulldown_cmark::{Alignment, CodeBlockKind, Event, Options, Parser, Tag, TagEnd};
 
-use super::{CodeBlock, Icon, Selection, group_for, selectable_block, selection_root};
+use super::{
+    BlockTarget, CodeBlock, Icon, PaintUnder, Selection, group_for, selectable_block_under, selection_root,
+};
 use crate::cache::{Lru, content_key};
 use crate::motion::key;
 use crate::theme::{MONO_FONT_FAMILY, Scheme, Theme, alpha, font_family, text};
@@ -812,6 +814,8 @@ fn close_inline(text: &str) -> String {
 
 type LinkHandler = Rc<dyn Fn(&str, &mut Window, &mut App)>;
 type ImageRenderer = Rc<dyn Fn(&MarkdownImage, &mut Window, &mut App) -> AnyElement>;
+/// Decides which inline code counts as a path and which of those stays clickable.
+type PathFilter = Rc<dyn Fn(&str) -> bool>;
 
 /// Rendered Markdown with the reference design's look: 1.6 line height, headings by level,
 /// nested and numbered lists, task boxes, quotes with a side rule, tables, [`CodeBlock`]s and
@@ -830,6 +834,9 @@ pub struct Markdown {
     #[cfg(feature = "mermaid")]
     on_diagram: Option<super::mermaid::DiagramHandler>,
     streaming: bool,
+    fade_tail: Vec<(usize, f32)>,
+    path_matcher: Option<PathFilter>,
+    path_available: Option<PathFilter>,
 }
 
 impl Markdown {
@@ -844,6 +851,9 @@ impl Markdown {
             #[cfg(feature = "mermaid")]
             on_diagram: None,
             streaming: false,
+            fade_tail: Vec::new(),
+            path_matcher: None,
+            path_available: None,
         }
     }
 
@@ -875,6 +885,18 @@ impl Markdown {
         self
     }
 
+    /// While [`Markdown::streaming`], fades in the text that just arrived: each entry is a
+    /// chunk, as how many bytes of the source it spans counted from the end and the opacity
+    /// it should have now (0 when it just arrived, 1 once in). It applies to the last block
+    /// when it is a paragraph or a heading (where streamed prose lands), mapped from the end of
+    /// its text, so hidden marks can shift it by a few characters. The caller derives the
+    /// opacities from each chunk's arrival time and redraws on its own streaming ticks:
+    /// nothing here requests frames. Ignored when not streaming.
+    pub fn fade_tail(mut self, chunks: Vec<(usize, f32)>) -> Self {
+        self.fade_tail = chunks;
+        self
+    }
+
     /// Called with a link's destination when it is clicked (open it in the browser, say).
     pub fn on_link(mut self, f: impl Fn(&str, &mut Window, &mut App) + 'static) -> Self {
         self.on_link = Some(Rc::new(f));
@@ -885,6 +907,23 @@ impl Markdown {
     /// it; see [`split_path_line`] to separate the line number.
     pub fn on_path(mut self, f: impl Fn(&str, &mut Window, &mut App) + 'static) -> Self {
         self.on_path = Some(Rc::new(f));
+        self
+    }
+
+    /// Decides which inline code counts as a path (default [`looks_like_path`]): the app
+    /// can also take folders without an extension (`~/dev/x`, `./y`). Only what it accepts
+    /// and [`path_available`](Self::path_available) allows stays clickable.
+    pub fn path_matcher(mut self, f: impl Fn(&str) -> bool + 'static) -> Self {
+        self.path_matcher = Some(Rc::new(f));
+        self
+    }
+
+    /// Which of the paths [`path_matcher`](Self::path_matcher) accepts stays clickable
+    /// (default all of them): the app only allows the ones that exist on disk, so the rest
+    /// keeps looking like plain code (no accent, no pointing hand). It runs while drawing,
+    /// so it must answer from a cache, not from disk on every frame.
+    pub fn path_available(mut self, f: impl Fn(&str) -> bool + 'static) -> Self {
+        self.path_available = Some(Rc::new(f));
         self
     }
 
@@ -916,6 +955,8 @@ struct Render<'a> {
     on_image: Option<ImageRenderer>,
     #[cfg(feature = "mermaid")]
     on_diagram: Option<super::mermaid::DiagramHandler>,
+    path_matcher: Option<PathFilter>,
+    path_available: Option<PathFilter>,
     group: Selection,
     /// Draw ```mermaid blocks as diagrams (not while their fence is still open).
     diagrams: bool,
@@ -924,6 +965,8 @@ struct Render<'a> {
     /// What goes before the next text block in a copy (see [`super::TextSelection::selected_text`]);
     /// a blank line when `None`.
     joint: Option<String>,
+    /// Chunks to fade in on the next rich text drawn (see [`Markdown::fade_tail`]).
+    fade: Vec<(usize, f32)>,
 }
 
 impl Render<'_> {
@@ -943,11 +986,43 @@ impl Render<'_> {
 
     fn rich(&mut self, rich: &RichText, weight: FontWeight) -> AnyElement {
         let s = self.s;
+        let mut targets: Vec<(Range<usize>, Target)> = Vec::new();
+        if self.on_link.is_some() {
+            targets.extend(
+                rich.links
+                    .iter()
+                    .map(|(r, url)| (r.clone(), Target::Link(url.clone()))),
+            );
+        }
+        if self.on_path.is_some() {
+            let matches_path = |text: &str| match &self.path_matcher {
+                Some(f) => f(text),
+                None => looks_like_path(text),
+            };
+            let path_open = |text: &str| match &self.path_available {
+                Some(f) => f(text),
+                None => true,
+            };
+            targets.extend(rich.code_ranges().filter_map(|r| {
+                let text = rich.text[r.clone()].trim().to_string();
+                (matches_path(&text) && path_open(&text)).then(|| (r.clone(), Target::Path(text)))
+            }));
+        }
+        // The clickable paths read as links (accent instead of body text).
+        let is_path = |range: &Range<usize>| {
+            targets.iter().any(|(r, t)| {
+                matches!(t, Target::Path(_)) && r.start <= range.start && range.end <= r.end
+            })
+        };
         let runs: Vec<TextRun> = rich
             .spans
             .iter()
             .map(|(range, style)| {
-                let color = if style.link { s.primary } else { s.on_surface };
+                let color = if style.link || (style.code && is_path(range)) {
+                    s.primary
+                } else {
+                    s.on_surface
+                };
                 TextRun {
                     len: range.len(),
                     font: Font {
@@ -970,7 +1045,8 @@ impl Render<'_> {
                         },
                     },
                     color,
-                    background_color: style.code.then_some(s.surface_container_high),
+                    // Inline code gets a rounded container under the selection (`code_chips`).
+                    background_color: None,
                     underline: None,
                     strikethrough: style.strike.then_some(StrikethroughStyle {
                         thickness: px(1.),
@@ -979,11 +1055,28 @@ impl Render<'_> {
                 }
             })
             .collect();
+        let fades = std::mem::take(&mut self.fade);
+        let runs = if fades.is_empty() {
+            runs
+        } else {
+            fade_runs(runs, &rich.text, &fades)
+        };
         let styled = StyledText::new(rich.text.clone()).with_runs(runs);
         let layout = styled.layout().clone();
         let joint: SharedString = self.joint.take().unwrap_or_else(|| "\n\n".into()).into();
+        let chips = code_chips(rich, &s, &fades);
+        let links: Vec<(Range<usize>, BlockTarget)> = targets
+            .iter()
+            .map(|(r, t)| {
+                let target = match t {
+                    Target::Link(url) => BlockTarget::Link(url.clone()),
+                    Target::Path(path) => BlockTarget::Path(path.clone()),
+                };
+                (r.clone(), target)
+            })
+            .collect();
         let select = |inner: AnyElement, this: &Self| {
-            selectable_block(
+            selectable_block_under(
                 &this.group,
                 layout,
                 rich.text.clone().into(),
@@ -991,23 +1084,11 @@ impl Render<'_> {
                 Some(this.whole.clone()),
                 inner,
                 alpha(s.primary, 0.3),
+                chips,
+                links,
             )
         };
 
-        let mut targets: Vec<(Range<usize>, Target)> = Vec::new();
-        if self.on_link.is_some() {
-            targets.extend(
-                rich.links
-                    .iter()
-                    .map(|(r, url)| (r.clone(), Target::Link(url.clone()))),
-            );
-        }
-        if self.on_path.is_some() {
-            targets.extend(rich.code_ranges().filter_map(|r| {
-                let text = &rich.text[r.clone()];
-                looks_like_path(text).then(|| (r.clone(), Target::Path(text.trim().to_string())))
-            }));
-        }
         if targets.is_empty() {
             return select(styled.into_any_element(), self);
         }
@@ -1233,7 +1314,12 @@ impl Render<'_> {
                 .w_full()
                 .when(!last, |d| d.border_b_1().border_color(s.outline_variant));
             if header {
-                row = row.bg(s.surface_container);
+                // Rounded with the table's inner radius (8 minus its border): GPUI clips to a
+                // rectangle, so a square fill would show past the table's curved corners.
+                row = row.bg(s.surface_container).rounded_tl(px(7.)).rounded_tr(px(7.));
+                if last {
+                    row = row.rounded_bl(px(7.)).rounded_br(px(7.));
+                }
             }
             for (c, weight) in weights.iter().enumerate() {
                 let content = cells.get(c).map(|cell| {
@@ -1378,8 +1464,164 @@ fn task_box(done: bool, size: f32, s: &Scheme) -> impl IntoElement {
         })
 }
 
+/// Inline code containers: `surface_container_highest` (the text stays `on_surface`), corner
+/// XS, a few pixels wider than the code. Where that fill barely stands out from `surface`
+/// (light schemes), an `outline_variant` border marks it. `None` without inline code.
+fn code_chips(rich: &RichText, s: &Scheme, fades: &[(usize, f32)]) -> Option<PaintUnder> {
+    let chips: Vec<(Range<usize>, f32)> = rich
+        .code_ranges()
+        .filter(|r| !rich.text[r.clone()].trim().is_empty())
+        .map(|r| {
+            let opacity = fade_at(&rich.text, fades, r.start);
+            (r, opacity)
+        })
+        .collect();
+    if chips.is_empty() {
+        return None;
+    }
+    let text = rich.text.clone();
+    let fill = s.surface_container_highest;
+    let border = (contrast(fill, s.surface) < CHIP_MIN_CONTRAST).then_some(s.outline_variant);
+    Some(Box::new(move |layout, _bounds, window| {
+        let line_height = layout.line_height();
+        // Line height is 1.3: the container leaves a little air above and below.
+        let inset = px((f32::from(line_height) * 0.1).max(1.));
+        for (range, opacity) in &chips {
+            for (x0, x1, y) in line_spans(layout, &text, range.clone()) {
+                let bounds = Bounds::from_corners(
+                    point(x0 - CHIP_PAD_X, y + inset),
+                    point(x1 + CHIP_PAD_X, y + line_height - inset),
+                );
+                let mut quad = gpui::fill(bounds, fill.opacity(*opacity)).corner_radii(px(CHIP_RADIUS));
+                if let Some(border) = border {
+                    quad = quad.border_widths(px(1.)).border_color(border.opacity(*opacity));
+                }
+                window.paint_quad(quad);
+            }
+        }
+    }))
+}
+
+/// Inline code container: horizontal padding and corner (M3 extra small).
+const CHIP_PAD_X: Pixels = px(4.);
+const CHIP_RADIUS: f32 = 4.;
+/// Below this contrast against `surface` the container also gets a border.
+const CHIP_MIN_CONTRAST: f32 = 1.3;
+
+/// `(x0, x1, top)` of each visual line `range` covers in `layout`. A line ends where the
+/// next character wraps; the width of its last character is estimated from the line's
+/// average (inline code is monospaced).
+fn line_spans(layout: &TextLayout, text: &str, range: Range<usize>) -> Vec<(Pixels, Pixels, Pixels)> {
+    let mut spans: Vec<(Pixels, Pixels, Pixels, usize)> = Vec::new();
+    let indices = text[range.clone()]
+        .char_indices()
+        .map(|(i, _)| range.start + i)
+        .chain(std::iter::once(range.end));
+    for index in indices {
+        let Some(p) = layout.position_for_index(index) else {
+            continue;
+        };
+        match spans.last_mut() {
+            Some((_, x1, y, n)) if *y == p.y => {
+                *x1 = p.x;
+                *n += 1;
+            }
+            _ => spans.push((p.x, p.x, p.y, 0)),
+        }
+    }
+    let count = spans.len();
+    spans
+        .into_iter()
+        .enumerate()
+        .map(|(i, (x0, x1, y, n))| {
+            // Every line but the last ends at a wrap: add its last character.
+            let x1 = if i + 1 < count && n > 0 { x1 + (x1 - x0) / n as f32 } else { x1 };
+            (x0, x1, y)
+        })
+        .filter(|(x0, x1, _)| x1 > x0)
+        .collect()
+}
+
+/// WCAG contrast ratio between two colors (alpha ignored).
+fn contrast(a: Hsla, b: Hsla) -> f32 {
+    fn luminance(c: Hsla) -> f32 {
+        let c = c.to_rgb();
+        let lin = |v: f32| if v <= 0.04045 { v / 12.92 } else { ((v + 0.055) / 1.055).powf(2.4) };
+        0.2126 * lin(c.r) + 0.7152 * lin(c.g) + 0.0722 * lin(c.b)
+    }
+    let (la, lb) = (luminance(a), luminance(b));
+    (la.max(lb) + 0.05) / (la.min(lb) + 0.05)
+}
+
+/// The opacity of byte `at` under `fades` (see [`fade_runs`]).
+fn fade_at(text: &str, fades: &[(usize, f32)], at: usize) -> f32 {
+    fades
+        .iter()
+        .filter(|(back, _)| text.len().saturating_sub(*back) <= at)
+        .map(|(_, opacity)| opacity.clamp(0., 1.))
+        .fold(1., f32::min)
+}
+
+/// `runs` with the end of `text` faded: each of `fades` is (bytes from the end, opacity), and
+/// a byte takes the lowest opacity of the chunks that cover it. Runs are split at the chunk
+/// edges (on character boundaries) so only the new text changes color.
+fn fade_runs(runs: Vec<TextRun>, text: &str, fades: &[(usize, f32)]) -> Vec<TextRun> {
+    let len = text.len();
+    let mut cuts: Vec<(usize, f32)> = fades
+        .iter()
+        .filter(|(_, opacity)| *opacity < 1.)
+        .map(|&(back, opacity)| {
+            let mut at = len.saturating_sub(back);
+            while at < len && !text.is_char_boundary(at) {
+                at += 1;
+            }
+            (at, opacity.clamp(0., 1.))
+        })
+        .filter(|(at, _)| *at < len)
+        .collect();
+    if cuts.is_empty() {
+        return runs;
+    }
+    cuts.sort_by_key(|(at, _)| *at);
+    let opacity_at = |byte: usize| {
+        cuts.iter()
+            .filter(|(at, _)| *at <= byte)
+            .map(|(_, o)| *o)
+            .fold(1f32, f32::min)
+    };
+    let mut out = Vec::with_capacity(runs.len() + cuts.len());
+    let mut start = 0;
+    for run in runs {
+        let end = start + run.len;
+        let mut from = start;
+        let edges = cuts
+            .iter()
+            .map(|(at, _)| *at)
+            .filter(|at| *at > start && *at < end)
+            .chain(std::iter::once(end));
+        for to in edges {
+            if to <= from {
+                continue;
+            }
+            let mut piece = run.clone();
+            piece.len = to - from;
+            let opacity = opacity_at(from);
+            if opacity < 1. {
+                piece.color = piece.color.opacity(opacity);
+                if let Some(bg) = piece.background_color.as_mut() {
+                    *bg = bg.opacity(opacity);
+                }
+            }
+            out.push(piece);
+            from = to;
+        }
+        start = end;
+    }
+    out
+}
+
 impl RenderOnce for Markdown {
-    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+    fn render(mut self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let s = *Theme::of(cx);
         let mut tail_fence_open = false;
         let (blocks, tail) = if self.streaming {
@@ -1403,10 +1645,13 @@ impl RenderOnce for Markdown {
             on_image: self.on_image,
             #[cfg(feature = "mermaid")]
             on_diagram: self.on_diagram,
+            path_matcher: self.path_matcher,
+            path_available: self.path_available,
             group: group.clone(),
             diagrams: true,
             whole: self.text.clone(),
             joint: None,
+            fade: Vec::new(),
         };
         let mut children = r.blocks(&blocks, 0, window, cx);
         if let Some(tail) = &tail {
@@ -1414,7 +1659,13 @@ impl RenderOnce for Markdown {
             for (i, block) in tail.iter().enumerate() {
                 // The last block is code whose fence is still open: it stays code until it closes.
                 r.diagrams = !(tail_fence_open && i + 1 == tail.len());
+                let fades = i + 1 == tail.len()
+                    && matches!(block, MarkdownBlock::Paragraph(_) | MarkdownBlock::Heading { .. });
+                if fades && !self.fade_tail.is_empty() {
+                    r.fade = std::mem::take(&mut self.fade_tail);
+                }
                 children.push(r.block(block, first && i == 0, 0, window, cx));
+                r.fade.clear();
             }
         }
         let root = if own {
@@ -1438,6 +1689,55 @@ impl RenderOnce for Markdown {
 mod tests {
     use super::*;
 
+    /// `top` at opacity `a` over `bottom`, as the GPU blends it.
+    fn over(bottom: Hsla, top: Hsla, a: f32) -> Hsla {
+        let (b, t) = (bottom.to_rgb(), top.to_rgb());
+        let mix = |x: f32, y: f32| x + (y - x) * a;
+        gpui::Rgba {
+            r: mix(b.r, t.r),
+            g: mix(b.g, t.g),
+            b: mix(b.b, t.b),
+            a: 1.,
+        }
+        .into()
+    }
+
+    #[test]
+    fn inline_code_and_its_selection_read_in_light_and_dark() {
+        let seed: Hsla = gpui::rgb(0x3e8bff).into();
+        let schemes = [
+            Scheme::baseline_light(),
+            Scheme::baseline_dark(),
+            Scheme::from_seed(seed, false),
+            Scheme::from_seed(seed, true),
+        ];
+        for s in schemes {
+            let chip = s.surface_container_highest;
+            assert!(contrast(s.on_surface, chip) >= 4.5, "code text on its container");
+            // The container stands out from the message, by itself or with its border.
+            let edge = if contrast(chip, s.surface) >= CHIP_MIN_CONTRAST {
+                chip
+            } else {
+                s.outline_variant
+            };
+            assert!(contrast(edge, s.surface) >= CHIP_MIN_CONTRAST);
+            // The selection shows on the text and on the code, which stay readable.
+            for bg in [s.surface, chip] {
+                let selected = over(bg, s.primary, 0.3);
+                assert!(contrast(selected, bg) >= 1.4, "selection visible");
+                assert!(contrast(s.on_surface, selected) >= 4.5, "selected text readable");
+            }
+        }
+    }
+
+    #[test]
+    fn a_chip_fades_with_the_chunk_it_arrived_in() {
+        let text = "uno `dos`";
+        assert_eq!(fade_at(text, &[], 4), 1.);
+        assert_eq!(fade_at(text, &[(5, 0.4)], 4), 0.4);
+        assert_eq!(fade_at(text, &[(2, 0.4)], 4), 1., "the chunk starts after it");
+    }
+
     fn para(blocks: &[MarkdownBlock], i: usize) -> &RichText {
         match &blocks[i] {
             MarkdownBlock::Paragraph(rich) => rich,
@@ -1451,6 +1751,36 @@ mod tests {
             .filter(|(_, s)| f(s))
             .map(|(r, _)| &rich.text[r.clone()])
             .collect()
+    }
+
+    fn run(len: usize) -> TextRun {
+        TextRun {
+            len,
+            font: gpui::font("Inter"),
+            color: gpui::black(),
+            background_color: None,
+            underline: None,
+            strikethrough: None,
+        }
+    }
+
+    #[test]
+    fn fade_tail_splits_runs_at_the_chunks() {
+        let text = "hello brave world";
+        // One run; the last 11 bytes arrived in two chunks (" brave" older, " world" newest).
+        let out = fade_runs(vec![run(text.len())], text, &[(12, 0.6), (6, 0.2)]);
+        let lens: Vec<usize> = out.iter().map(|r| r.len).collect();
+        assert_eq!(lens, vec![5, 6, 6]);
+        assert_eq!(out[0].color.a, 1.);
+        assert!((out[1].color.a - 0.6).abs() < 1e-6);
+        assert!((out[2].color.a - 0.2).abs() < 1e-6);
+        // Settled chunks (opacity 1) change nothing.
+        assert_eq!(fade_runs(vec![run(text.len())], text, &[(6, 1.)]).len(), 1);
+        // Cuts land on char boundaries (the cut inside «ñ» moves past it).
+        let accented = "añá";
+        let out = fade_runs(vec![run(accented.len())], accented, &[(3, 0.5)]);
+        let lens: Vec<usize> = out.iter().map(|r| r.len).collect();
+        assert_eq!(lens, vec![3, 2]);
     }
 
     #[test]
