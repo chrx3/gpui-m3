@@ -228,13 +228,54 @@ impl TextSelection {
 
     /// Where the pointer at `pos` falls: inside a block, or the start of the next one.
     fn spot_at(&self, pos: Point<Pixels>) -> Option<Spot> {
+        // Dentro de un bloque: en una tabla, las celdas de una fila comparten la
+        // banda vertical, así que manda el bloque que contiene el punto (y si
+        // varios lo contienen, el más chico), no el primero de la fila. Mirar
+        // solo la Y dejaba la cabeza clavada en la primera celda de la fila.
+        let mut inside: Option<(&Key, &Block)> = None;
+        let mut inside_area = f32::MAX;
+        for (key, block) in self.shown() {
+            if block.bounds.contains(&pos) {
+                let area = f32::from(block.bounds.size.width) * f32::from(block.bounds.size.height);
+                if area < inside_area {
+                    inside_area = area;
+                    inside = Some((key, block));
+                }
+            }
+        }
+        if let Some((&key, block)) = inside {
+            return Some((key, index_at(block, pos)));
+        }
+        // Fuera de todo bloque, pero dentro de la banda vertical de una fila:
+        // entre sus celdas manda la distancia horizontal (a la derecha de todas,
+        // la última; en los párrafos apilados hay una sola candidata).
+        let mut band: Option<(&Key, &Block, f32)> = None;
+        for (key, block) in self.shown() {
+            if pos.y >= block.bounds.top() && pos.y <= block.bounds.bottom() {
+                let (left, right, x) = (
+                    f32::from(block.bounds.left()),
+                    f32::from(block.bounds.right()),
+                    f32::from(pos.x),
+                );
+                let dx = if x < left {
+                    left - x
+                } else if x > right {
+                    x - right
+                } else {
+                    0.
+                };
+                if band.is_none_or(|(_, _, best)| dx < best) {
+                    band = Some((key, block, dx));
+                }
+            }
+        }
+        if let Some((&key, block, _)) = band {
+            return Some((key, index_at(block, pos)));
+        }
         let mut last = None;
         for (&key, block) in self.shown() {
             if pos.y < block.bounds.top() {
                 return Some((key, 0));
-            }
-            if pos.y <= block.bounds.bottom() {
-                return Some((key, index_at(block, pos)));
             }
             last = Some((key, block.text.len()));
         }
@@ -949,7 +990,12 @@ fn press(state: &Entity<TextSelection>, key: Key, hitbox: gpui::Hitbox, window: 
                 };
                 sel.anchor = Some((key, range.start));
                 sel.head = Some((key, range.end));
-                sel.dragging = event.click_count <= 1;
+                // Arrastrar siempre sigue al cursor, también tras un doble o
+                // triple clic (extiende desde la palabra o el bloque, como en
+                // los controles de texto del sistema): si el usuario vuelve a
+                // apretar rápido para reintentar un arrastre, el conteo de
+                // clics del sistema no debe dejar el arrastre sordo.
+                sel.dragging = true;
             }
             sel.menu = None;
             cx.notify();
@@ -1003,6 +1049,10 @@ impl RenderOnce for SelectableText {
 
 #[cfg(test)]
 mod tests {
+    use std::cell::RefCell;
+
+    use gpui::{Modifiers, MouseButton, MouseDownEvent, Render, TestAppContext};
+
     use super::*;
 
     #[test]
@@ -1012,5 +1062,169 @@ mod tests {
         assert_eq!(&text[word_at(text, 8)], "señor_x");
         assert_eq!(&text[word_at(text, 4)], ",");
         assert_eq!(&text[word_at(text, text.len())], "mundo");
+    }
+
+    /// Una tabla como la del reporte: texto, un enlace y código en línea.
+    const TABLE_MD: &str = "Párrafo inicial seleccionable.\n\n\
+        | Qué | Dirección | Acceso |\n\
+        | --- | --- | --- |\n\
+        | Panel de empresa | http://127.0.0.1:8000 | `propietario@demo.local` |\n\n\
+        Párrafo final.";
+
+    struct TableView {
+        state: Entity<TextSelection>,
+        opened: Rc<RefCell<Vec<String>>>,
+    }
+
+    impl Render for TableView {
+        fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            let opened = self.opened.clone();
+            let md = crate::components::Markdown::new("tabla", TABLE_MD).on_link(
+                move |url, _, _| opened.borrow_mut().push(url.to_string()),
+            );
+            selection_root(&self.state, div(), cx)
+                .child(SelectionScope::new(self.state.clone(), 0, md))
+                .w(px(640.))
+        }
+    }
+
+    /// Arma la vista con la tabla y corre `f` con su contexto, su estado de
+    /// selección y la lista de enlaces abiertos.
+    fn with_table_view<R>(
+        cx: &mut TestAppContext,
+        f: impl FnOnce(&mut gpui::VisualTestContext, &Entity<TextSelection>, &Rc<RefCell<Vec<String>>>) -> R,
+    ) -> R {
+        cx.update(|cx| cx.set_global(Theme::new(false, None)));
+        let opened = Rc::new(RefCell::new(Vec::new()));
+        let opened_view = opened.clone();
+        let (view, cx) = cx.add_window_view(move |_, cx| TableView {
+            state: TextSelection::shared(cx),
+            opened: opened_view,
+        });
+        let state = view.read_with(cx, |view, _| view.state.clone());
+        cx.run_until_parked();
+        cx.run_until_parked();
+        f(cx, &state, &opened)
+    }
+
+    /// El punto de ventana sobre el carácter `ix` del bloque de texto `text`.
+    fn pos_of(
+        state: &Entity<TextSelection>,
+        cx: &mut gpui::VisualTestContext,
+        text: &str,
+        ix: usize,
+    ) -> Point<Pixels> {
+        cx.update(|_, app| {
+            let block = state
+                .read(app)
+                .blocks
+                .values()
+                .find(|b| b.text == text)
+                .unwrap_or_else(|| panic!("sin bloque {text:?}"));
+            let pos = block
+                .layout
+                .position_for_index(ix)
+                .unwrap_or_else(|| panic!("sin posición {ix} en {text:?}"));
+            // El punto medio del carácter (en el borde exacto, `index_for_position`
+            // redondea al carácter anterior). `position_for_index` ya da
+            // coordenadas de ventana.
+            match block.layout.position_for_index(ix + 1) {
+                Some(next) if next.y == pos.y => point((pos.x + next.x) / 2., pos.y),
+                _ => pos,
+            }
+        })
+    }
+
+    fn drag(
+        cx: &mut gpui::VisualTestContext,
+        from: Point<Pixels>,
+        to: Point<Pixels>,
+    ) {
+        cx.simulate_mouse_down(from, MouseButton::Left, Modifiers::default());
+        cx.simulate_mouse_move(to, Some(MouseButton::Left), Modifiers::default());
+        cx.simulate_mouse_up(to, MouseButton::Left, Modifiers::default());
+        cx.run_until_parked();
+    }
+
+    fn selected(state: &Entity<TextSelection>, cx: &mut gpui::VisualTestContext) -> String {
+        cx.update(|_, app| state.read(app).selected_text())
+    }
+
+    /// Regresión: arrastrar dentro de una celda (la del código, tercera
+    /// columna) selecciona justo el trozo arrastrado, y arrastrar de una
+    /// celda a la siguiente cruza la fila con tab entre celdas.
+    #[gpui::test]
+    async fn table_drag_follows_the_cursor(cx: &mut TestAppContext) {
+        with_table_view(cx, |cx, state, _opened| {
+            // Los párrafos de siempre siguen igual.
+            let from = pos_of(state, cx, "Párrafo inicial seleccionable.", 9);
+            let to = pos_of(state, cx, "Párrafo inicial seleccionable.", 16);
+            drag(cx, from, to);
+            assert_eq!(selected(state, cx), "inicial");
+
+            // Dentro del código en línea de la columna Acceso.
+            let code = "propietario@demo.local";
+            let from = pos_of(state, cx, code, 3);
+            let to = pos_of(state, cx, code, 8);
+            drag(cx, from, to);
+            assert_eq!(selected(state, cx), &code[3..8]);
+
+            // De la primera celda a la del enlace, arrastrando hacia la derecha.
+            let from = pos_of(state, cx, "Panel de empresa", 6);
+            let to = pos_of(state, cx, "http://127.0.0.1:8000", 5);
+            drag(cx, from, to);
+            assert_eq!(selected(state, cx), "de empresa\thttp:");
+
+            // Copiar con Cmd/Ctrl+C deja ese texto en el portapapeles.
+            cx.simulate_keystrokes("cmd-c");
+            let copied = cx
+                .read_from_clipboard()
+                .and_then(|item| item.text())
+                .unwrap_or_default();
+            assert_eq!(copied, "de empresa\thttp:");
+        });
+    }
+
+    /// Un clic sin arrastre sobre el enlace lo abre sin seleccionar nada, y
+    /// un doble clic sigue tomando la palabra.
+    #[gpui::test]
+    async fn table_link_click_and_double_click(cx: &mut TestAppContext) {
+        with_table_view(cx, |cx, state, opened| {
+            let link = pos_of(state, cx, "http://127.0.0.1:8000", 3);
+            cx.simulate_mouse_down(link, MouseButton::Left, Modifiers::default());
+            cx.run_until_parked();
+            cx.simulate_mouse_up(link, MouseButton::Left, Modifiers::default());
+            cx.run_until_parked();
+            assert_eq!(*opened.borrow(), ["http://127.0.0.1:8000"]);
+            assert!(selected(state, cx).is_empty());
+
+            // Doble clic (conteo 2) en «empresa»: toma la palabra, y al arrastrar
+            // desde ahí la selección sigue al cursor.
+            let cell = "Panel de empresa";
+            let word = pos_of(state, cx, cell, 11);
+            cx.simulate_event(MouseDownEvent {
+                button: MouseButton::Left,
+                position: word,
+                modifiers: Modifiers::default(),
+                click_count: 2,
+                first_mouse: false,
+            });
+            cx.simulate_mouse_up(word, MouseButton::Left, Modifiers::default());
+            cx.run_until_parked();
+            assert_eq!(selected(state, cx), "empresa");
+
+            let end = pos_of(state, cx, cell, 13);
+            cx.simulate_event(MouseDownEvent {
+                button: MouseButton::Left,
+                position: word,
+                modifiers: Modifiers::default(),
+                click_count: 2,
+                first_mouse: false,
+            });
+            cx.simulate_mouse_move(end, Some(MouseButton::Left), Modifiers::default());
+            cx.simulate_mouse_up(end, MouseButton::Left, Modifiers::default());
+            cx.run_until_parked();
+            assert_eq!(selected(state, cx), &cell[9..13]);
+        });
     }
 }

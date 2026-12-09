@@ -49,6 +49,7 @@ json = ["dep:serde_json"]
 
 # Read the gallery's "What's new" section from changelog/changelog.json (already in GPUI's tree).
 [dev-dependencies]
+gpui = { version = "0.2.2", features = ["test-support"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 
