@@ -82,6 +82,14 @@ pub struct TextSelection {
     anchor: Option<Spot>,
     head: Option<Spot>,
     dragging: bool,
+    /// La unidad tomada por un doble clic (una palabra) o un triple clic (el
+    /// bloque entero, `true` en el tercero) y dónde fue ese press: el arrastre
+    /// no la toca hasta superar el umbral, y al superarlo extiende por unidad
+    /// desde ésta, como en los editores del sistema.
+    drag_unit: Option<(Key, Range<usize>, bool)>,
+    press_pos: Point<Pixels>,
+    /// Si el arrastre tras un doble/triple clic ya superó el umbral.
+    unit_armed: bool,
     /// Where the pointer is during a drag.
     pointer: Point<Pixels>,
     /// The area the group shows in (its scrolling list's), to scroll on a drag past it.
@@ -108,6 +116,9 @@ impl TextSelection {
             anchor: None,
             head: None,
             dragging: false,
+            drag_unit: None,
+            press_pos: Point::default(),
+            unit_armed: false,
             pointer: Point::default(),
             viewport: None,
             edge_scrolling: false,
@@ -282,11 +293,26 @@ impl TextSelection {
         last
     }
 
+    /// La unidad bajo `pos` para extender tras un doble clic (la palabra) o un
+    /// triple clic (el bloque entero).
+    fn unit_at(&self, pos: Point<Pixels>, whole_block: bool) -> Option<(Key, Range<usize>)> {
+        let (key, _) = self.spot_at(pos)?;
+        let block = self.blocks.get(&key)?;
+        let range = if whole_block {
+            0..block.text.len()
+        } else {
+            word_at(&block.text, glyph_at(block, pos))
+        };
+        Some((key, range))
+    }
+
     fn clear(&mut self) -> bool {
         let had = self.range().is_some();
         self.anchor = None;
         self.head = None;
         self.dragging = false;
+        self.drag_unit = None;
+        self.unit_armed = false;
         had
     }
 
@@ -297,11 +323,19 @@ impl TextSelection {
     }
 }
 
-fn index_at(block: &Block, pos: Point<Pixels>) -> usize {
+/// El glifo bajo `pos`, sin snap a frontera: para el doble clic y para buscar
+/// el enlace o path bajo el cursor, donde importa el carácter y no la frontera
+/// (con snap, la mitad derecha de la última letra de una palabra caía en el
+/// espacio o la coma siguientes).
+fn glyph_at(block: &Block, pos: Point<Pixels>) -> usize {
     let ix = match block.layout.index_for_position(pos) {
         Ok(ix) | Err(ix) => ix,
     };
-    let start = floor_char(&block.text, ix);
+    floor_char(&block.text, ix)
+}
+
+fn index_at(block: &Block, pos: Point<Pixels>) -> usize {
+    let start = glyph_at(block, pos);
     // `index_for_position` da el glifo bajo el cursor (su borde izquierdo), pero
     // la selección trabaja con fronteras entre caracteres: si el punto está más
     // cerca de la frontera siguiente (la mitad derecha del glifo), va después de
@@ -312,16 +346,20 @@ fn index_at(block: &Block, pos: Point<Pixels>) -> usize {
         return start;
     };
     // La frontera siguiente es el próximo glifo de la línea (no se parten
-    // clusters); sin glifo siguiente, el fin del texto.
+    // clusters); sin glifo siguiente, el fin de la línea lógica (el `\n` o el
+    // fin del texto). Los índices de glifo son relativos al inicio de su línea
+    // lógica, no al texto entero.
+    let line_start = block.text[..start].rfind('\n').map_or(0, |i| i + 1);
     let next_ix = block
         .layout
         .line_layout_for_index(start)
-        .and_then(|line| {
+        .map(|line| {
             line.runs()
                 .iter()
                 .flat_map(|run| run.glyphs.iter())
-                .map(|glyph| glyph.index)
+                .map(|glyph| line_start + glyph.index)
                 .find(|&glyph_ix| glyph_ix > start)
+                .unwrap_or(line_start + line.len())
         })
         .unwrap_or(block.text.len());
     if next_ix <= start {
@@ -535,7 +573,7 @@ pub fn set_target_menu(handler: impl Fn(TargetMenuRequest, &mut Window, &mut App
 /// took the click and the generic Copy menu must not show.
 fn link_menu(state: &Entity<TextSelection>, key: Key, pos: Point<Pixels>, window: &mut Window, cx: &mut App) -> bool {
     let hit = state.read(cx).blocks.get(&key).and_then(|block| {
-        let ix = index_at(block, pos);
+        let ix = glyph_at(block, pos);
         block.targets.iter().find(|(range, _)| range.contains(&ix)).map(|(_, target)| target.clone())
     });
     let Some(target) = hit else {
@@ -747,11 +785,42 @@ fn follow(state: &Entity<TextSelection>, window: &mut Window) {
             return;
         }
         if event.pressed_button != Some(MouseButton::Left) {
-            s.update(cx, |sel, _| sel.dragging = false);
+            s.update(cx, |sel, _| {
+                sel.dragging = false;
+                sel.drag_unit = None;
+                sel.unit_armed = false;
+            });
             return;
         }
         s.update(cx, |sel, cx| {
             sel.pointer = event.position;
+            // Tras un doble o triple clic, el temblor de unos pocos píxeles no
+            // toca la selección; al superarlo, se extiende por unidad desde la
+            // original (la palabra o el bloque bajo el cursor marca el nuevo
+            // borde, entero), como en los editores del sistema.
+            if let Some((unit_key, unit_range, whole_block)) = sel.drag_unit.clone() {
+                if !sel.unit_armed {
+                    let dx = f32::from(event.position.x - sel.press_pos.x);
+                    let dy = f32::from(event.position.y - sel.press_pos.y);
+                    if dx * dx + dy * dy <= 9. {
+                        return;
+                    }
+                    sel.unit_armed = true;
+                }
+                if let Some((dest_key, dest_range)) = sel.unit_at(event.position, whole_block) {
+                    let (anchor, head) = if (dest_key, dest_range.end) >= (unit_key, unit_range.start) {
+                        ((unit_key, unit_range.start), (dest_key, dest_range.end))
+                    } else {
+                        ((unit_key, unit_range.end), (dest_key, dest_range.start))
+                    };
+                    if sel.anchor != Some(anchor) || sel.head != Some(head) {
+                        sel.anchor = Some(anchor);
+                        sel.head = Some(head);
+                        cx.notify();
+                    }
+                }
+                return;
+            }
             let head = sel.spot_at(event.position);
             if head.is_some() && head != sel.head {
                 sel.head = head;
@@ -773,7 +842,11 @@ fn follow(state: &Entity<TextSelection>, window: &mut Window) {
         {
             return;
         }
-        s.update(cx, |sel, _| sel.dragging = false);
+        s.update(cx, |sel, _| {
+            sel.dragging = false;
+            sel.drag_unit = None;
+            sel.unit_armed = false;
+        });
         if s.read(cx).range().is_some() {
             let focus = s.read(cx).focus.clone();
             window.focus(&focus);
@@ -786,7 +859,9 @@ fn follow(state: &Entity<TextSelection>, window: &mut Window) {
 fn edge_step(state: &Entity<TextSelection>, cx: &App) -> Option<Pixels> {
     let s = state.read(cx);
     let view = s.viewport?;
-    if !s.dragging {
+    // Sin arrastre real todavía (el temblor tras un doble/triple clic) no hay
+    // auto-scroll de borde.
+    if !s.dragging || (s.drag_unit.is_some() && !s.unit_armed) {
         return None;
     }
     // A message on its own scrolls only while it has text past that edge: scrolled out of
@@ -1016,20 +1091,31 @@ fn press(state: &Entity<TextSelection>, key: Key, hitbox: gpui::Hitbox, window: 
             if event.modifiers.shift && sel.anchor.is_some() {
                 sel.head = Some((key, ix));
                 sel.dragging = true;
+                sel.drag_unit = None;
+                sel.unit_armed = false;
             } else {
+                // El doble clic busca la palabra por el glifo bajo el cursor,
+                // sin snap a frontera (ver `glyph_at`).
                 let range = match event.click_count {
                     0 | 1 => ix..ix,
-                    2 => word_at(&block.text, ix),
+                    2 => word_at(&block.text, glyph_at(block, event.position)),
                     _ => 0..len,
                 };
                 sel.anchor = Some((key, range.start));
                 sel.head = Some((key, range.end));
-                // Arrastrar siempre sigue al cursor, también tras un doble o
-                // triple clic (extiende desde la palabra o el bloque, como en
-                // los controles de texto del sistema): si el usuario vuelve a
-                // apretar rápido para reintentar un arrastre, el conteo de
-                // clics del sistema no debe dejar el arrastre sordo.
+                // Tras un doble o triple clic el arrastre no toca la selección
+                // hasta superar un temblor de ~3 px, y al superarlo extiende
+                // por unidad (ver `follow`): un clic rápido repetido para
+                // reintentar no deja el arrastre sordo, pero 1 px de temblor
+                // tampoco colapsa la palabra o el bloque recién tomados.
                 sel.dragging = true;
+                sel.press_pos = event.position;
+                sel.unit_armed = false;
+                sel.drag_unit = match event.click_count {
+                    2 => Some((key, range, false)),
+                    0 | 1 => None,
+                    _ => Some((key, range, true)),
+                };
             }
             sel.menu = None;
             cx.notify();
@@ -1177,11 +1263,14 @@ mod tests {
                 .layout
                 .position_for_index(ix)
                 .unwrap_or_else(|| panic!("sin posición {ix} en {text:?}"));
+            // Al centro vertical de la línea: `position_for_index` da el tope
+            // y GPUI atribuye el borde exacto a la línea anterior.
+            let y = pos.y + block.layout.line_height() / 2.;
             match block.layout.position_for_index(ix + 1) {
                 Some(next) if next.y == pos.y => {
-                    point(pos.x + (next.x - pos.x) * frac, pos.y)
+                    point(pos.x + (next.x - pos.x) * frac, y)
                 }
-                _ => pos,
+                _ => point(pos.x, y),
             }
         })
     }
@@ -1264,6 +1353,8 @@ mod tests {
             cx.run_until_parked();
             assert_eq!(selected(state, cx), "empresa");
 
+            // Al arrastrar tras el doble clic se extiende por unidad: el
+            // cursor sigue dentro de «empresa», así que queda entera.
             let end = pos_of(state, cx, cell, 13);
             cx.simulate_event(MouseDownEvent {
                 button: MouseButton::Left,
@@ -1275,7 +1366,7 @@ mod tests {
             cx.simulate_mouse_move(end, Some(MouseButton::Left), Modifiers::default());
             cx.simulate_mouse_up(end, MouseButton::Left, Modifiers::default());
             cx.run_until_parked();
-            assert_eq!(selected(state, cx), &cell[9..13]);
+            assert_eq!(selected(state, cx), "empresa");
         });
     }
 
@@ -1313,5 +1404,154 @@ mod tests {
             drag(cx, from, to);
             assert_eq!(selected(state, cx), "codigo");
         });
+    }
+
+    /// Un press con conteo de clics dado en `pos`.
+    fn click_count_at(cx: &mut gpui::VisualTestContext, pos: Point<Pixels>, click_count: usize) {
+        cx.simulate_event(MouseDownEvent {
+            button: MouseButton::Left,
+            position: pos,
+            modifiers: Modifiers::default(),
+            click_count,
+            first_mouse: false,
+        });
+    }
+
+    /// Regresión: tras un doble o triple clic, 1 px de temblor con el botón
+    /// apretado no colapsa la unidad recién tomada; al arrastrar de verdad se
+    /// extiende por unidad desde la original.
+    #[gpui::test]
+    async fn multi_click_drag_threshold_and_units(cx: &mut TestAppContext) {
+        with_markdown_view(cx, TABLE_MD, |cx, state, _opened| {
+            let cell = "Panel de empresa";
+            let word = pos_of(state, cx, cell, 11);
+            let tremble = point(word.x + px(1.), word.y);
+
+            // Doble clic + temblor de 1 px: la palabra queda intacta.
+            click_count_at(cx, word, 2);
+            cx.simulate_mouse_move(tremble, Some(MouseButton::Left), Modifiers::default());
+            cx.simulate_mouse_up(tremble, MouseButton::Left, Modifiers::default());
+            cx.run_until_parked();
+            assert_eq!(selected(state, cx), "empresa");
+
+            // Doble clic + arrastre a la derecha: por palabras, hasta el fin
+            // de la palabra bajo el cursor («http» de la celda del enlace).
+            let link_word = pos_of(state, cx, "http://127.0.0.1:8000", 2);
+            click_count_at(cx, word, 2);
+            cx.simulate_mouse_move(link_word, Some(MouseButton::Left), Modifiers::default());
+            cx.simulate_mouse_up(link_word, MouseButton::Left, Modifiers::default());
+            cx.run_until_parked();
+            assert_eq!(selected(state, cx), "empresa\thttp");
+
+            // Doble clic + arrastre a la izquierda: hasta el inicio de la
+            // palabra bajo el cursor («Panel»).
+            let panel = pos_of(state, cx, cell, 1);
+            click_count_at(cx, word, 2);
+            cx.simulate_mouse_move(panel, Some(MouseButton::Left), Modifiers::default());
+            cx.simulate_mouse_up(panel, MouseButton::Left, Modifiers::default());
+            cx.run_until_parked();
+            assert_eq!(selected(state, cx), "Panel de empresa");
+
+            // Triple clic + temblor de 1 px: el bloque queda intacto; al
+            // arrastrar a otra celda se extiende por bloque entero.
+            let block = pos_of(state, cx, cell, 3);
+            let tremble = point(block.x + px(1.), block.y);
+            click_count_at(cx, block, 3);
+            cx.simulate_mouse_move(tremble, Some(MouseButton::Left), Modifiers::default());
+            cx.simulate_mouse_up(tremble, MouseButton::Left, Modifiers::default());
+            cx.run_until_parked();
+            assert_eq!(selected(state, cx), "Panel de empresa");
+
+            let header = pos_of(state, cx, "Qué", 1);
+            click_count_at(cx, block, 3);
+            cx.simulate_mouse_move(header, Some(MouseButton::Left), Modifiers::default());
+            cx.simulate_mouse_up(header, MouseButton::Left, Modifiers::default());
+            cx.run_until_parked();
+            assert_eq!(selected(state, cx), "Qué\tDirección\tAcceso\nPanel de empresa");
+        });
+    }
+
+    /// Regresión: el doble clic y el hit test de enlaces usan el glifo bajo el
+    /// cursor, sin snap: en la mitad derecha de la última letra de una palabra
+    /// (seguida de un espacio) el doble clic toma la palabra, no el espacio; y
+    /// el clic derecho ahí sobre un enlace encuentra el target.
+    #[gpui::test]
+    async fn multi_click_and_link_menu_use_glyph(cx: &mut TestAppContext) {
+        with_markdown_view(cx, STYLED_MD, |cx, state, _opened| {
+            // «cursiva» termina en el byte 19 y sigue un espacio (byte 20).
+            let text = "texto normal cursiva aqui más texto.";
+            let last = pos_in_char(state, cx, text, 19, 0.75);
+            click_count_at(cx, last, 2);
+            cx.simulate_mouse_up(last, MouseButton::Left, Modifiers::default());
+            cx.run_until_parked();
+            assert_eq!(selected(state, cx), "cursiva");
+        });
+
+        let targets: Rc<RefCell<Vec<String>>> = Rc::new(RefCell::new(Vec::new()));
+        let recorded = targets.clone();
+        cx.update(|cx| {
+            set_target_menu(
+                move |req: TargetMenuRequest, _, _| {
+                    if let BlockTarget::Link(url) = req.target {
+                        recorded.borrow_mut().push(url);
+                    }
+                    true
+                },
+                cx,
+            )
+        });
+        with_markdown_view(cx, TABLE_MD, |cx, state, _opened| {
+            let link = "http://127.0.0.1:8000";
+            let last = pos_in_char(state, cx, link, link.len() - 1, 0.75);
+            cx.simulate_mouse_down(last, MouseButton::Right, Modifiers::default());
+            cx.run_until_parked();
+            assert_eq!(*targets.borrow(), [link]);
+        });
+    }
+
+    struct PlainView {
+        state: Entity<TextSelection>,
+        text: &'static str,
+    }
+
+    impl Render for PlainView {
+        fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            selection_root(&self.state, div(), cx)
+                .child(SelectionScope::new(
+                    self.state.clone(),
+                    0,
+                    SelectableText::new("plano", self.text),
+                ))
+                .w(px(640.))
+        }
+    }
+
+    /// Regresión: el snap a frontera suma el inicio de la línea lógica; sin
+    /// eso, desde la segunda línea con `\n` la cabeza quedaba corridad o
+    /// saltaba al final del texto.
+    #[gpui::test]
+    async fn multiline_snap_stays_in_its_line(cx: &mut TestAppContext) {
+        cx.update(|cx| cx.set_global(Theme::new(false, None)));
+        let text = "aaaa\nbbbbbbbb\ncccc";
+        let (view, cx) = cx.add_window_view(|_, cx| PlainView {
+            state: TextSelection::shared(cx),
+            text,
+        });
+        let state = view.read_with(cx, |view, _| view.state.clone());
+        cx.run_until_parked();
+        cx.run_until_parked();
+
+        // De la primera a la última letra de la línea 2: entran las 8.
+        let from = pos_in_char(&state, cx, text, 5, 0.25);
+        let to = pos_in_char(&state, cx, text, 12, 0.75);
+        drag(cx, from, to);
+        assert_eq!(selected(&state, cx), "bbbbbbbb");
+
+        // De la primera «c» (14) a la mitad derecha de la segunda (15): la
+        // cabeza queda justo después de esa letra.
+        let from = pos_in_char(&state, cx, text, 15, 0.75);
+        let to = pos_in_char(&state, cx, text, 14, 0.25);
+        drag(cx, from, to);
+        assert_eq!(selected(&state, cx), "cc");
     }
 }
