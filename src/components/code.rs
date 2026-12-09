@@ -434,6 +434,7 @@ impl RenderOnce for CodeBlock {
             .use_keyed_state(key(&self.id, "scroll"), cx, |_, _| ScrollHandle::new())
             .read(cx)
             .clone();
+        let scroll_area = scroll.clone();
 
         root.flex()
             .flex_col()
@@ -500,8 +501,12 @@ impl RenderOnce for CodeBlock {
                             // scroll sus bounds contarían como contenido desplazable.
                             .child(
                                 canvas(
-                                    |bounds, window, _| {
-                                        window.insert_hitbox(bounds, HitboxBehavior::Normal)
+                                    move |bounds, window, _| {
+                                        // La rueda vale en todo el bloque visible, no
+                                        // solo sobre el texto (que puede ser más angosto).
+                                        let area = scroll_area.bounds();
+                                        let area = if area.size.width > px(0.) { area } else { bounds };
+                                        window.insert_hitbox(area, HitboxBehavior::Normal)
                                     },
                                     move |_, hitbox, window, _cx| {
                                         let scroll = scroll.clone();
@@ -516,7 +521,7 @@ impl RenderOnce for CodeBlock {
                                                 let delta =
                                                     event.delta.pixel_delta(window.line_height());
                                                 let (mut dx, mut dy) = (delta.x, delta.y);
-                                                if event.modifiers.shift && dx == px(0.) {
+                                                if event.modifiers.shift && dy.abs() > dx.abs() {
                                                     dx = dy;
                                                     dy = px(0.);
                                                 }
