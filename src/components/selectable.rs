@@ -301,7 +301,41 @@ fn index_at(block: &Block, pos: Point<Pixels>) -> usize {
     let ix = match block.layout.index_for_position(pos) {
         Ok(ix) | Err(ix) => ix,
     };
-    floor_char(&block.text, ix)
+    let start = floor_char(&block.text, ix);
+    // `index_for_position` da el glifo bajo el cursor (su borde izquierdo), pero
+    // la selección trabaja con fronteras entre caracteres: si el punto está más
+    // cerca de la frontera siguiente (la mitad derecha del glifo), va después de
+    // él. Sin esto, soltar sobre la mitad derecha de la última letra de un
+    // tramo —en cursiva su tinta sobresale del advance— dejaba la cabeza en su
+    // inicio y esa letra nunca entraba en la selección.
+    let Some(cur) = block.layout.position_for_index(start) else {
+        return start;
+    };
+    // La frontera siguiente es el próximo glifo de la línea (no se parten
+    // clusters); sin glifo siguiente, el fin del texto.
+    let next_ix = block
+        .layout
+        .line_layout_for_index(start)
+        .and_then(|line| {
+            line.runs()
+                .iter()
+                .flat_map(|run| run.glyphs.iter())
+                .map(|glyph| glyph.index)
+                .find(|&glyph_ix| glyph_ix > start)
+        })
+        .unwrap_or(block.text.len());
+    if next_ix <= start {
+        return start;
+    }
+    let Some(next) = block.layout.position_for_index(next_ix) else {
+        return start;
+    };
+    // En otra línea (wrap) no se comparan distancias horizontales.
+    if next.y == cur.y && (next.x - pos.x).abs() < (pos.x - cur.x).abs() {
+        next_ix
+    } else {
+        start
+    }
 }
 
 fn floor_char(text: &str, mut ix: usize) -> usize {
@@ -1074,12 +1108,13 @@ mod tests {
     struct TableView {
         state: Entity<TextSelection>,
         opened: Rc<RefCell<Vec<String>>>,
+        md: &'static str,
     }
 
     impl Render for TableView {
         fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
             let opened = self.opened.clone();
-            let md = crate::components::Markdown::new("tabla", TABLE_MD).on_link(
+            let md = crate::components::Markdown::new("tabla", self.md).on_link(
                 move |url, _, _| opened.borrow_mut().push(url.to_string()),
             );
             selection_root(&self.state, div(), cx)
@@ -1088,10 +1123,11 @@ mod tests {
         }
     }
 
-    /// Arma la vista con la tabla y corre `f` con su contexto, su estado de
-    /// selección y la lista de enlaces abiertos.
-    fn with_table_view<R>(
+    /// Arma la vista con el Markdown `md` y corre `f` con su contexto, su
+    /// estado de selección y la lista de enlaces abiertos.
+    fn with_markdown_view<R>(
         cx: &mut TestAppContext,
+        md: &'static str,
         f: impl FnOnce(&mut gpui::VisualTestContext, &Entity<TextSelection>, &Rc<RefCell<Vec<String>>>) -> R,
     ) -> R {
         cx.update(|cx| cx.set_global(Theme::new(false, None)));
@@ -1100,6 +1136,7 @@ mod tests {
         let (view, cx) = cx.add_window_view(move |_, cx| TableView {
             state: TextSelection::shared(cx),
             opened: opened_view,
+            md,
         });
         let state = view.read_with(cx, |view, _| view.state.clone());
         cx.run_until_parked();
@@ -1114,6 +1151,21 @@ mod tests {
         text: &str,
         ix: usize,
     ) -> Point<Pixels> {
+        // A 0.4 del carácter: en el punto medio exacto, la frontera más
+        // cercana queda al azar de un epsilon de redondeo.
+        pos_in_char(state, cx, text, ix, 0.4)
+    }
+
+    /// El punto a la fracción `frac` (0 = borde izquierdo, 1 = borde derecho)
+    /// dentro del carácter `ix`. `position_for_index` ya da coordenadas de
+    /// ventana; en el borde exacto el hit test redondea al glifo anterior.
+    fn pos_in_char(
+        state: &Entity<TextSelection>,
+        cx: &mut gpui::VisualTestContext,
+        text: &str,
+        ix: usize,
+        frac: f32,
+    ) -> Point<Pixels> {
         cx.update(|_, app| {
             let block = state
                 .read(app)
@@ -1125,11 +1177,10 @@ mod tests {
                 .layout
                 .position_for_index(ix)
                 .unwrap_or_else(|| panic!("sin posición {ix} en {text:?}"));
-            // El punto medio del carácter (en el borde exacto, `index_for_position`
-            // redondea al carácter anterior). `position_for_index` ya da
-            // coordenadas de ventana.
             match block.layout.position_for_index(ix + 1) {
-                Some(next) if next.y == pos.y => point((pos.x + next.x) / 2., pos.y),
+                Some(next) if next.y == pos.y => {
+                    point(pos.x + (next.x - pos.x) * frac, pos.y)
+                }
                 _ => pos,
             }
         })
@@ -1155,7 +1206,7 @@ mod tests {
     /// celda a la siguiente cruza la fila con tab entre celdas.
     #[gpui::test]
     async fn table_drag_follows_the_cursor(cx: &mut TestAppContext) {
-        with_table_view(cx, |cx, state, _opened| {
+        with_markdown_view(cx, TABLE_MD, |cx, state, _opened| {
             // Los párrafos de siempre siguen igual.
             let from = pos_of(state, cx, "Párrafo inicial seleccionable.", 9);
             let to = pos_of(state, cx, "Párrafo inicial seleccionable.", 16);
@@ -1189,7 +1240,7 @@ mod tests {
     /// un doble clic sigue tomando la palabra.
     #[gpui::test]
     async fn table_link_click_and_double_click(cx: &mut TestAppContext) {
-        with_table_view(cx, |cx, state, opened| {
+        with_markdown_view(cx, TABLE_MD, |cx, state, opened| {
             let link = pos_of(state, cx, "http://127.0.0.1:8000", 3);
             cx.simulate_mouse_down(link, MouseButton::Left, Modifiers::default());
             cx.run_until_parked();
@@ -1225,6 +1276,42 @@ mod tests {
             cx.simulate_mouse_up(end, MouseButton::Left, Modifiers::default());
             cx.run_until_parked();
             assert_eq!(selected(state, cx), &cell[9..13]);
+        });
+    }
+
+    /// Texto con cursiva, negrita y código en línea: cada tramo es un run del
+    /// mismo bloque, no un bloque aparte.
+    const STYLED_MD: &str = "texto normal *cursiva aqui* más texto.\n\n\
+        texto **negrita** y `codigo` fin.";
+
+    /// Regresión: apretar en la mitad derecha de la última letra de un tramo
+    /// con estilo y arrastrar hasta la mitad izquierda de su primera letra
+    /// selecciona el tramo entero, y al revés también. En la plataforma de
+    /// test la fuente es ficticia (advance fijo, sin cursiva real): lo que se
+    /// reproduce es el mecanismo de índices —la frontera más cercana—, que es
+    /// donde el glifo bajo el cursor dejaba fuera la última letra.
+    #[gpui::test]
+    async fn styled_run_edges_are_grabbed(cx: &mut TestAppContext) {
+        with_markdown_view(cx, STYLED_MD, |cx, state, _opened| {
+            // «cursiva aqui» son los bytes 13..25 del primer párrafo.
+            let text = "texto normal cursiva aqui más texto.";
+            let first = pos_in_char(state, cx, text, 13, 0.25);
+            let last = pos_in_char(state, cx, text, 24, 0.75);
+            drag(cx, last, first);
+            assert_eq!(selected(state, cx), "cursiva aqui");
+            drag(cx, first, last);
+            assert_eq!(selected(state, cx), "cursiva aqui");
+
+            // «negrita» son los bytes 6..13 y «codigo» los 16..22 del segundo.
+            let text = "texto negrita y codigo fin.";
+            let from = pos_in_char(state, cx, text, 12, 0.75);
+            let to = pos_in_char(state, cx, text, 6, 0.25);
+            drag(cx, from, to);
+            assert_eq!(selected(state, cx), "negrita");
+            let from = pos_in_char(state, cx, text, 21, 0.75);
+            let to = pos_in_char(state, cx, text, 16, 0.25);
+            drag(cx, from, to);
+            assert_eq!(selected(state, cx), "codigo");
         });
     }
 }
