@@ -6,12 +6,12 @@ use std::rc::Rc;
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
     AnyElement, App, ClickEvent, Div, ElementId, Hsla, InteractiveElement, IntoElement,
-    MouseButton, ParentElement, Pixels, RenderOnce, SharedString, Stateful,
+    MouseButton, ParentElement, Pixels, RenderOnce, ScrollHandle, SharedString, Stateful,
     StatefulInteractiveElement, Styled, Window, anchored, canvas, deferred, div, point, px,
 };
 
 use super::overlays::{ground, over};
-use super::{ClickHandler, Divider, IconButton, child_id};
+use super::{ClickHandler, Divider, IconButton, Scrollbar, child_id};
 use crate::motion::{Spring, entrance, key};
 use crate::theme::type_scale::{TITLE_LARGE, TypeScaleExt};
 use crate::theme::{Elevation, Scheme, Theme, alpha, font_family};
@@ -236,6 +236,12 @@ impl RenderOnce for BottomSheet {
         let viewport = window.viewport_size();
         let handle = self.handle;
         let padding = self.padding;
+        // El cuerpo se desplaza con un handle keyed propio, que también sigue
+        // la barra que va flotando encima.
+        let scroll = window
+            .use_keyed_state(key(&self.id, "body-scroll"), cx, |_, _| ScrollHandle::new())
+            .read(cx)
+            .clone();
         let (header, footer, pinned) = (self.header, self.footer, self.pin_to_anchor);
         let fixed = |el: AnyElement| div().flex().flex_none().flex_col().px(padding).pb(px(8.)).child(el);
         let (top, mut bottom): (Option<AnyElement>, Vec<AnyElement>) = if pinned {
@@ -268,16 +274,29 @@ impl RenderOnce for BottomSheet {
             })
             .when_some(top, |d, top| d.child(fixed(top)))
             .child(
+                // El `relative()` envuelve al cuerpo que se desplaza y la
+                // barra flota sobre él; el envoltorio se encoge con la hoja y
+                // el cuerpo, con `flex_1`, ocupa lo que quede.
                 div()
-                    .id(child_id(&self.id, "body"))
+                    .relative()
                     .flex()
                     .flex_col()
                     .min_h_0()
-                    .overflow_y_scroll()
-                    .px(padding)
-                    .pb(padding)
-                    .when(!handle, |d| d.pt(padding))
-                    .children(self.children),
+                    .child(
+                        div()
+                            .id(child_id(&self.id, "body"))
+                            .flex()
+                            .flex_1()
+                            .flex_col()
+                            .min_h_0()
+                            .overflow_y_scroll()
+                            .track_scroll(&scroll)
+                            .px(padding)
+                            .pb(padding)
+                            .when(!handle, |d| d.pt(padding))
+                            .children(self.children),
+                    )
+                    .child(Scrollbar::new(child_id(&self.id, "scrollbar"), scroll)),
             );
         for el in bottom.drain(..) {
             sheet = sheet.child(fixed(el));
@@ -449,6 +468,10 @@ impl RenderOnce for SideSheet {
         let s = *Theme::of(cx);
         let bg = sheet_background(&s);
         let viewport = window.viewport_size();
+        let scroll = window
+            .use_keyed_state(key(&self.id, "body-scroll"), cx, |_, _| ScrollHandle::new())
+            .read(cx)
+            .clone();
         let right = self.side == SheetSide::Right;
         // Rounded on the side that faces the content.
         let radius = px(if self.modal { 28. } else { 16. });
@@ -502,14 +525,24 @@ impl RenderOnce for SideSheet {
             .when(has_header, |d| d.child(header))
             .child(
                 div()
-                    .id(child_id(&self.id, "body"))
+                    .relative()
                     .flex()
-                    .flex_col()
                     .flex_1()
+                    .flex_col()
                     .min_h_0()
-                    .overflow_y_scroll()
-                    .px(px(24.))
-                    .children(self.children),
+                    .child(
+                        div()
+                            .id(child_id(&self.id, "body"))
+                            .flex()
+                            .flex_col()
+                            .flex_1()
+                            .min_h_0()
+                            .overflow_y_scroll()
+                            .track_scroll(&scroll)
+                            .px(px(24.))
+                            .children(self.children),
+                    )
+                    .child(Scrollbar::new(child_id(&self.id, "scrollbar"), scroll)),
             );
         if !self.actions.is_empty() {
             sheet = sheet.child(

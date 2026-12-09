@@ -10,7 +10,7 @@ use gpui::{
     StatefulInteractiveElement, Styled, StyledText, Window, canvas, div, point, px, relative,
 };
 
-use super::{Selection, all, child_id, group_for, selectable_block, selection_root};
+use super::{Scrollbar, Selection, all, child_id, group_for, selectable_block, selection_root};
 use crate::interaction::{interactive, state_layer, use_interaction};
 use crate::motion::{Spring, animate_color, key};
 use crate::syntax::{SyntaxPalette, highlight_cached, language};
@@ -277,6 +277,12 @@ impl RenderOnce for CodeOutput {
         } else {
             div()
         };
+        // La barra sigue un handle keyed propio; flota sobre el bloque sin
+        // reservarle espacio al texto.
+        let scroll = window
+            .use_keyed_state(key(&self.id, "scroll-handle"), cx, |_, _| ScrollHandle::new())
+            .read(cx)
+            .clone();
 
         root.flex()
             .flex_col()
@@ -286,21 +292,27 @@ impl RenderOnce for CodeOutput {
             .overflow_hidden()
             .child(
                 div()
-                    .id(child_id(&self.id, "scroll"))
-                    .max_h(self.max_height)
-                    .overflow_y_scroll()
-                    .px(px(10.))
-                    .py(px(7.))
-                    .flex()
-                    .gap(px(6.))
-                    .font_family(MONO_FONT_FAMILY)
-                    .text_size(px(11.5))
-                    .line_height(px(17.))
-                    .text_color(if self.error { s.error } else { s.on_surface })
-                    .when_some(self.prefix, |d, prefix| {
-                        d.child(div().flex_none().text_color(s.primary).child(prefix))
-                    })
-                    .child(div().flex_1().min_w_0().child(shown)),
+                    .relative()
+                    .child(
+                        div()
+                            .id(child_id(&self.id, "scroll"))
+                            .max_h(self.max_height)
+                            .overflow_y_scroll()
+                            .track_scroll(&scroll)
+                            .px(px(10.))
+                            .py(px(7.))
+                            .flex()
+                            .gap(px(6.))
+                            .font_family(MONO_FONT_FAMILY)
+                            .text_size(px(11.5))
+                            .line_height(px(17.))
+                            .text_color(if self.error { s.error } else { s.on_surface })
+                            .when_some(self.prefix, |d, prefix| {
+                                d.child(div().flex_none().text_color(s.primary).child(prefix))
+                            })
+                            .child(div().flex_1().min_w_0().child(shown)),
+                    )
+                    .child(Scrollbar::new(child_id(&self.id, "scrollbar"), scroll)),
             )
             .when_some(hidden.filter(|_| !show_all), |d, hidden| {
                 d.child(
@@ -435,6 +447,7 @@ impl RenderOnce for CodeBlock {
             .read(cx)
             .clone();
         let scroll_area = scroll.clone();
+        let bar_scroll = scroll.clone();
 
         root.flex()
             .flex_col()
@@ -471,96 +484,101 @@ impl RenderOnce for CodeBlock {
             )
             .child(
                 div()
-                    .id(child_id(&self.id, "code"))
-                    .track_scroll(&scroll)
-                    .max_h(self.max_height)
-                    .overflow_scroll()
-                    // A row lets the text keep its full width, so long lines scroll sideways.
-                    .flex()
-                    // Sin estirar el hijo: si se estira al alto del contenedor, su alto
-                    // calza con el visible y no queda nada que desplazar hacia abajo.
-                    .items_start()
-                    .px(px(12.))
-                    .py(px(10.))
-                    .font_family(MONO_FONT_FAMILY)
-                    .text_size(px(12.5))
-                    .line_height(relative(1.55))
-                    .text_color(s.on_surface)
+                    .relative()
                     .child(
                         div()
-                            .flex_none()
-                            .whitespace_nowrap()
-                            .child(text)
-                            // Rueda en captura: con Shift la vertical mueve de lado (el
-                            // listener interno no lo hace si hay scroll en ambos ejes);
-                            // si el bloque puede seguir en ese eje, lo mueve y corta la
-                            // propagación para que el chat no se mueva junto; si ya llegó
-                            // al borde (o no hay nada que desplazar), deja pasar el evento
-                            // y sigue la lista que contiene al bloque. El lienzo va aquí,
-                            // con las mismas bounds que el texto: en el contenedor de
-                            // scroll sus bounds contarían como contenido desplazable.
+                            .id(child_id(&self.id, "code"))
+                            .track_scroll(&scroll)
+                            .max_h(self.max_height)
+                            .overflow_scroll()
+                            // A row lets the text keep its full width, so long lines scroll sideways.
+                            .flex()
+                            // Sin estirar el hijo: si se estira al alto del contenedor, su alto
+                            // calza con el visible y no queda nada que desplazar hacia abajo.
+                            .items_start()
+                            .px(px(12.))
+                            .py(px(10.))
+                            .font_family(MONO_FONT_FAMILY)
+                            .text_size(px(12.5))
+                            .line_height(relative(1.55))
+                            .text_color(s.on_surface)
                             .child(
-                                canvas(
-                                    move |bounds, window, _| {
-                                        // La rueda vale en todo el bloque visible, no
-                                        // solo sobre el texto (que puede ser más angosto).
-                                        let area = scroll_area.bounds();
-                                        let area = if area.size.width > px(0.) { area } else { bounds };
-                                        window.insert_hitbox(area, HitboxBehavior::Normal)
-                                    },
-                                    move |_, hitbox, window, _cx| {
-                                        let scroll = scroll.clone();
-                                        let current_view = window.current_view();
-                                        window.on_mouse_event(
-                                            move |event: &ScrollWheelEvent, phase, window, cx| {
-                                                if phase != DispatchPhase::Capture
-                                                    || !hitbox.should_handle_scroll(window)
-                                                {
-                                                    return;
-                                                }
-                                                let delta =
-                                                    event.delta.pixel_delta(window.line_height());
-                                                let (mut dx, mut dy) = (delta.x, delta.y);
-                                                if event.modifiers.shift && dy.abs() > dx.abs() {
-                                                    dx = dy;
-                                                    dy = px(0.);
-                                                }
-                                                if dx != px(0.) && dy != px(0.) {
-                                                    if dx.abs() > dy.abs() {
-                                                        dy = px(0.);
-                                                    } else {
-                                                        dx = px(0.);
-                                                    }
-                                                }
-                                                let offset = scroll.offset();
-                                                let max = scroll.max_offset();
-                                                if dx != px(0.) {
-                                                    let next = (offset.x + dx)
-                                                        .clamp(-max.width, px(0.));
-                                                    if next != offset.x {
-                                                        scroll.set_offset(point(next, offset.y));
-                                                        cx.notify(current_view);
-                                                        cx.stop_propagation();
-                                                    }
-                                                } else if dy != px(0.) {
-                                                    let next = (offset.y + dy)
-                                                        .clamp(-max.height, px(0.));
-                                                    if next != offset.y {
-                                                        scroll.set_offset(point(offset.x, next));
-                                                        cx.notify(current_view);
-                                                        cx.stop_propagation();
-                                                    }
-                                                }
+                                div()
+                                    .flex_none()
+                                    .whitespace_nowrap()
+                                    .child(text)
+                                    // Rueda en captura: con Shift la vertical mueve de lado (el
+                                    // listener interno no lo hace si hay scroll en ambos ejes);
+                                    // si el bloque puede seguir en ese eje, lo mueve y corta la
+                                    // propagación para que el chat no se mueva junto; si ya llegó
+                                    // al borde (o no hay nada que desplazar), deja pasar el evento
+                                    // y sigue la lista que contiene al bloque. El lienzo va aquí,
+                                    // con las mismas bounds que el texto: en el contenedor de
+                                    // scroll sus bounds contarían como contenido desplazable.
+                                    .child(
+                                        canvas(
+                                            move |bounds, window, _| {
+                                                // La rueda vale en todo el bloque visible, no
+                                                // solo sobre el texto (que puede ser más angosto).
+                                                let area = scroll_area.bounds();
+                                                let area = if area.size.width > px(0.) { area } else { bounds };
+                                                window.insert_hitbox(area, HitboxBehavior::Normal)
                                             },
-                                        );
-                                    },
-                                )
-                                .absolute()
-                                .top_0()
-                                .left_0()
-                                .size_full(),
+                                            move |_, hitbox, window, _cx| {
+                                                let scroll = scroll.clone();
+                                                let current_view = window.current_view();
+                                                window.on_mouse_event(
+                                                    move |event: &ScrollWheelEvent, phase, window, cx| {
+                                                        if phase != DispatchPhase::Capture
+                                                            || !hitbox.should_handle_scroll(window)
+                                                        {
+                                                            return;
+                                                        }
+                                                        let delta =
+                                                            event.delta.pixel_delta(window.line_height());
+                                                        let (mut dx, mut dy) = (delta.x, delta.y);
+                                                        if event.modifiers.shift && dy.abs() > dx.abs() {
+                                                            dx = dy;
+                                                            dy = px(0.);
+                                                        }
+                                                        if dx != px(0.) && dy != px(0.) {
+                                                            if dx.abs() > dy.abs() {
+                                                                dy = px(0.);
+                                                            } else {
+                                                                dx = px(0.);
+                                                            }
+                                                        }
+                                                        let offset = scroll.offset();
+                                                        let max = scroll.max_offset();
+                                                        if dx != px(0.) {
+                                                            let next = (offset.x + dx)
+                                                                .clamp(-max.width, px(0.));
+                                                            if next != offset.x {
+                                                                scroll.set_offset(point(next, offset.y));
+                                                                cx.notify(current_view);
+                                                                cx.stop_propagation();
+                                                            }
+                                                        } else if dy != px(0.) {
+                                                            let next = (offset.y + dy)
+                                                                .clamp(-max.height, px(0.));
+                                                            if next != offset.y {
+                                                                scroll.set_offset(point(offset.x, next));
+                                                                cx.notify(current_view);
+                                                                cx.stop_propagation();
+                                                            }
+                                                        }
+                                                    },
+                                                );
+                                            },
+                                        )
+                                        .absolute()
+                                        .top_0()
+                                        .left_0()
+                                        .size_full(),
+                                    ),
                             ),
-                    ),
+                    )
+                    .child(Scrollbar::new(child_id(&self.id, "scrollbar"), bar_scroll)),
             )
     }
 }

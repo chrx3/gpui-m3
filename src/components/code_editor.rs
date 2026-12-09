@@ -19,6 +19,7 @@ use gpui::{
     px, size, uniform_list,
 };
 
+use super::Scrollbar;
 use super::code_buffer::{BufferPos, BufferSelection, CodeBuffer};
 use crate::motion::continuous_at;
 use crate::theme::{MONO_FONT_FAMILY, Theme, alpha};
@@ -1219,6 +1220,13 @@ impl Render for CodeEditor {
             .on_mouse_up_out(MouseButton::Left, cx.listener(Self::on_mouse_up))
             .on_scroll_wheel(cx.listener(Self::on_scroll_wheel))
             .child(list)
+            // La barra va sobre el borde derecho, encima del lienzo del IME
+            // (que no pinta nada): sigue el mismo handle de la lista uniforme
+            // y su franja corta la propagación, así que no mueve el cursor.
+            .child(Scrollbar::new(
+                ("m3-code-editor-scrollbar", cx.entity_id().as_u64()),
+                self.scroll.clone(),
+            ))
             .child(
                 canvas(
                     |_, _, _| {},

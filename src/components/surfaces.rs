@@ -11,7 +11,7 @@ use gpui::{
     StatefulInteractiveElement, Styled, Window, anchored, deferred, div, point, px, relative,
 };
 
-use super::{ClickHandler, Icon, Radio, RoundedExt, all, child_id, corners};
+use super::{ClickHandler, Icon, Radio, RoundedExt, Scrollbar, all, child_id, corners};
 use crate::interaction::{interactive, state_layer, use_interaction};
 use crate::motion::{
     MotionSettings, Spring, animate_color, animate_f32, elapsed, element_state, entrance, key,
@@ -480,13 +480,30 @@ impl RenderOnce for Popover {
             surface.child(fixed(above).pt(self.padding))
         };
         let surface = match self.max_height {
-            Some(max_height) => surface.child(
-                div()
-                    .id(child_id(&self.id, "scroll"))
-                    .max_h(max_height)
-                    .overflow_y_scroll()
-                    .child(content),
-            ),
+            Some(max_height) => {
+                // Con altura máxima el contenido se desplaza: sigue su
+                // desplazamiento con un handle keyed propio y la barra va
+                // flotando encima, así no reserva espacio.
+                let handle = window
+                    .use_keyed_state(key(&self.id, "scroll-handle"), cx, |_, _| {
+                        ScrollHandle::new()
+                    })
+                    .read(cx)
+                    .clone();
+                surface.child(
+                    div()
+                        .relative()
+                        .child(
+                            div()
+                                .id(child_id(&self.id, "scroll"))
+                                .max_h(max_height)
+                                .overflow_y_scroll()
+                                .track_scroll(&handle)
+                                .child(content),
+                        )
+                        .child(Scrollbar::new(child_id(&self.id, "scrollbar"), handle)),
+                )
+            }
             None => surface.child(content),
         };
         let surface = if below.is_empty() {
@@ -744,14 +761,30 @@ impl RenderOnce for Menu {
                 col = col.child(card.opacity(p.clamp(0., 1.)));
             }
             let menu = match self.max_height {
-                Some(max_height) => div().child(
+                Some(max_height) => {
+                    // Sin handle externo, uno keyed propio: la barra lo sigue
+                    // sin que nadie tenga que guardarlo afuera.
+                    let handle = match self.scroll.clone() {
+                        Some(handle) => handle,
+                        None => window
+                            .use_keyed_state(key(&self.id, "scroll-handle"), cx, |_, _| {
+                                ScrollHandle::new()
+                            })
+                            .read(cx)
+                            .clone(),
+                    };
                     div()
-                        .id(child_id(&self.id, "scroll"))
-                        .max_h(max_height)
-                        .overflow_y_scroll()
-                        .when_some(self.scroll.clone(), |el, handle| el.track_scroll(&handle))
-                        .child(col.flex_none()),
-                ),
+                        .relative()
+                        .child(
+                            div()
+                                .id(child_id(&self.id, "scroll"))
+                                .max_h(max_height)
+                                .overflow_y_scroll()
+                                .track_scroll(&handle)
+                                .child(col.flex_none()),
+                        )
+                        .child(Scrollbar::new(child_id(&self.id, "scrollbar"), handle))
+                }
                 None => col,
             };
             reveal(menu, &self.id, origin, window, cx)
@@ -836,23 +869,50 @@ impl RenderOnce for Menu {
             // que es lo que `ScrollHandle::scroll_to_item` indexa. Sin handle el camino
             // queda como antes. Con `content_key` también se deja el camino viejo
             // (la mención no lo usa).
-            let card = match (self.max_height, self.scroll.clone()) {
-                (Some(max_height), Some(handle)) if self.content_key.is_none() => card.child(
-                    content
-                        .id(child_id(&self.id, "scroll"))
-                        .max_h(max_height)
-                        .overflow_y_scroll()
-                        .track_scroll(&handle),
-                ),
-                (Some(max_height), _) => card.child(
-                    div()
-                        .id(child_id(&self.id, "scroll"))
-                        .max_h(max_height)
-                        .overflow_y_scroll()
-                        .when_some(self.scroll.clone(), |el, handle| el.track_scroll(&handle))
-                        .child(content.flex_none()),
-                ),
-                (None, _) => card.child(content),
+            let card = match self.max_height {
+                // Con handle externo y sin `content_key`, el contenedor con
+                // scroll es `content` mismo (ver arriba); la barra flota en
+                // un `relative()` que lo envuelve, sin tocar a sus hijos.
+                Some(max_height) if self.scroll.is_some() && self.content_key.is_none() => {
+                    let handle = self.scroll.clone().expect("con handle externo");
+                    card.child(
+                        div()
+                            .relative()
+                            .child(
+                                content
+                                    .id(child_id(&self.id, "scroll"))
+                                    .max_h(max_height)
+                                    .overflow_y_scroll()
+                                    .track_scroll(&handle),
+                            )
+                            .child(Scrollbar::new(child_id(&self.id, "scrollbar"), handle)),
+                    )
+                }
+                Some(max_height) => {
+                    let handle = match self.scroll.clone() {
+                        Some(handle) => handle,
+                        None => window
+                            .use_keyed_state(key(&self.id, "scroll-handle"), cx, |_, _| {
+                                ScrollHandle::new()
+                            })
+                            .read(cx)
+                            .clone(),
+                    };
+                    card.child(
+                        div()
+                            .relative()
+                            .child(
+                                div()
+                                    .id(child_id(&self.id, "scroll"))
+                                    .max_h(max_height)
+                                    .overflow_y_scroll()
+                                    .track_scroll(&handle)
+                                    .child(content.flex_none()),
+                            )
+                            .child(Scrollbar::new(child_id(&self.id, "scrollbar"), handle)),
+                    )
+                }
+                None => card.child(content),
             };
             let card = if below.is_empty() {
                 card

@@ -8,7 +8,8 @@ use gpui::{
     AnyElement, AnyView, App, AppContext, Application, Bounds, ClickEvent, Context, ElementId,
     Entity, ExternalPaths, FontStyle, FontWeight, Global, HighlightStyle, Hsla, InteractiveElement,
     IntoElement, KeyBinding, MouseButton, ParentElement, PathBuilder, Pixels, Point, Render,
-    RenderImage, Rgba, SharedString, StatefulInteractiveElement, StyleRefinement, Styled,
+    RenderImage, Rgba, ScrollHandle, SharedString, StatefulInteractiveElement, StyleRefinement,
+    Styled,
     TitlebarOptions, Window, WindowAppearance, WindowBounds, WindowOptions, actions, anchored,
     canvas, deferred, div, point, prelude::FluentBuilder, px, size,
 };
@@ -20,7 +21,8 @@ use gpui_m3::{
     IconTabs, ImageCropper, ImageCropperEvent, ImageThumb, Kbd, KeyCombo, KeyNames,
     LineHighlighter, LineHighlights, LinearProgress, ListGroup, ListItem, LoadingIndicator,
     M3ButtonSize, Menu, MenuItem, MorphDot, MotionSettings, NavItem, PopDirection, Popover,
-    Presence, RailItem, ReorderEvent, ReorderList, Ring, Scheme, SchemeVariant, Segment,
+    Presence, RailItem, ReorderEvent, ReorderList, Ring, Scheme, SchemeVariant, Scrollbar,
+    ScrollbarMode, Segment,
     SegmentedButtons, SelectCard, SettingRow, Shape, ShapeName, Slider, SplitButton, Splitter,
     Spring, StopSlider, Suggestion, SuggestionAccept, SuggestionDismiss, SuggestionList,
     SuggestionNav, SuggestionNext, SuggestionPrevious, Switch, Tab, TabStrip, TextArea,
@@ -269,6 +271,8 @@ struct Demos {
     mention_nav: SuggestionNav,
     editor: Entity<CodeEditor>,
     editor_saves: usize,
+    scrollbar_scroll: ScrollHandle,
+    scrollbar_transient_scroll: ScrollHandle,
     side_width: Pixels,
     term_height: Pixels,
     open_files: Vec<&'static str>,
@@ -550,6 +554,8 @@ impl Demos {
         Self {
             editor,
             editor_saves: 0,
+            scrollbar_scroll: ScrollHandle::new(),
+            scrollbar_transient_scroll: ScrollHandle::new(),
             side_width: px(200.),
             term_height: px(140.),
             open_files: vec!["springs.rs", "theme.rs", "motion.rs", "Cargo.toml"],
@@ -1613,6 +1619,36 @@ impl Demos {
 
     fn surfaces(&self, cx: &mut Context<Self>) -> AnyElement {
         let s = *Theme::of(cx);
+        let scrollbar_list =
+            |id: &'static str, bar_id: &'static str, handle: ScrollHandle, mode: ScrollbarMode| {
+                let mut rows = div().flex().flex_col();
+                for i in 0..36 {
+                    rows = rows.child(
+                        div()
+                            .h(px(34.))
+                            .flex()
+                            .items_center()
+                            .px(px(12.))
+                            .child(format!("Row {i}")),
+                    );
+                }
+                div()
+                    .relative()
+                    .w(px(400.))
+                    .h(px(240.))
+                    .rounded(px(16.))
+                    .bg(s.surface_container)
+                    .overflow_hidden()
+                    .child(
+                        div()
+                            .id(id)
+                            .h_full()
+                            .overflow_y_scroll()
+                            .track_scroll(&handle)
+                            .child(rows),
+                    )
+                    .child(Scrollbar::new(bar_id, handle).mode(mode))
+            };
         page()
             .child(demo(
                 "Elevation",
@@ -1791,6 +1827,23 @@ impl Demos {
                                 ),
                         ),
                     ),
+            ))
+            .child(demo(
+                "Scrollbar",
+                "A thin thumb floats over the right edge without reserving space: 4 px at rest, 6 px on hover or while dragging, and a click on the track centers the thumb on the pointer. The left list is always visible while it overflows; the right one (Transient) appears on scroll or hover and hides 1.4 s later.",
+                row()
+                    .child(scrollbar_list(
+                        "gallery-scrollbar-always",
+                        "gallery-scrollbar-always-bar",
+                        self.scrollbar_scroll.clone(),
+                        ScrollbarMode::Always,
+                    ))
+                    .child(scrollbar_list(
+                        "gallery-scrollbar-transient",
+                        "gallery-scrollbar-transient-bar",
+                        self.scrollbar_transient_scroll.clone(),
+                        ScrollbarMode::Transient,
+                    )),
             ))
             .into_any_element()
     }

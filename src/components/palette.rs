@@ -7,7 +7,9 @@ use gpui::{
     SharedString, StatefulInteractiveElement, Styled, Window, actions, anchored, deferred, div, px,
 };
 
-use super::{Chip, Icon, Kbd, MenuItem, TextField, TextFieldEvent, pop_in, shadow_pop};
+use super::{
+    Chip, Icon, Kbd, MenuItem, Scrollbar, TextField, TextFieldEvent, child_id, pop_in, shadow_pop,
+};
 use crate::motion::{Spring, entrance, key};
 use crate::theme::{Theme, alpha, font_family};
 
@@ -343,7 +345,14 @@ impl Render for CommandPalette {
                         })),
                 )
             })
-            .child(list);
+            .child(
+                // La barra flota sobre la lista sin reservarle espacio; sigue
+                // el mismo handle que mueve `scroll_to_item` al navegar.
+                div()
+                    .relative()
+                    .child(list)
+                    .child(Scrollbar::new(child_id(&id, "scrollbar"), self.scroll.clone())),
+            );
         let surface = pop_in(div().child(surface), &id, 0., window, cx);
 
         let viewport = window.viewport_size();
