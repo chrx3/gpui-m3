@@ -1,11 +1,24 @@
 //! Material 3 Expressive components for GPUI.
 //!
 //! ```ignore
-//! Application::new().with_assets(gpui_m3::Assets).run(|cx| {
+//! gpui_platform::application().with_assets(gpui_m3::Assets).run(|cx| {
 //!     gpui_m3::init(cx);
 //!     // ...
 //! });
 //! ```
+
+
+/// `"cmd-<key>"` on macOS and `"ctrl-<key>"` elsewhere, as a `&'static str`. GPUI 0.3's
+/// `KeyBinding::new` no longer reads the `secondary-` alias.
+macro_rules! secondary {
+    ($key:literal) => {
+        if cfg!(target_os = "macos") {
+            concat!("cmd-", $key)
+        } else {
+            concat!("ctrl-", $key)
+        }
+    };
+}
 
 mod assets;
 mod cache;

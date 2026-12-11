@@ -56,8 +56,7 @@ pub fn animate_scheme(scheme: Scheme, dark: bool, cx: &mut App) {
                     });
                     cx.refresh_windows();
                     t >= 1.
-                })
-                .unwrap_or(true);
+                });
             if done {
                 break;
             }
@@ -83,8 +82,7 @@ pub fn animate_theme(dark: bool, seed: Option<Hsla>, cx: &mut App) {
                 if current == generation && theme.scheme == target.scheme {
                     cx.set_global(Theme { seed, ..theme });
                 }
-            })
-            .ok();
+            });
         })
         .detach();
     }

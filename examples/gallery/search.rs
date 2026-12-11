@@ -3,7 +3,7 @@
 
 use gpui::{
     AnyElement, App, AppContext as _, Context, Div, Entity, InteractiveElement, IntoElement,
-    ParentElement, Render, ScrollWheelEvent, SharedString, Styled, Window, div, px,
+    ParentElement, Render, ScrollEvent, SharedString, Styled, Window, div, px,
 };
 use gpui_m3::{
     Avatar, Icon, IconButton, ListItem, Scheme, Search, SearchBar, SearchEvent, SearchView,
@@ -204,7 +204,8 @@ impl Render for SearchDemos {
         if !self.focused_filter {
             // So that the focus ring of the filter bar shows without a click.
             self.focused_filter = true;
-            self.filter.read(cx).field().read(cx).focus(window);
+            let field = self.filter.read(cx).field().clone();
+            field.update(cx, |f, cx| f.focus(window, cx));
         }
 
         let small = TopAppBar::new("tb-small")
@@ -273,7 +274,7 @@ impl Render for SearchDemos {
             .border_1()
             .border_color(s.outline_variant)
             .bg(s.surface)
-            .on_scroll_wheel(cx.listener(|this, event: &ScrollWheelEvent, _, cx| {
+            .on_scroll(cx.listener(|this, event: &ScrollEvent, _, cx| {
                 let delta = f32::from(event.delta.pixel_delta(px(20.)).y);
                 this.scroll = (this.scroll - delta).clamp(0., this.max_scroll());
                 // The page behind it does not scroll along.

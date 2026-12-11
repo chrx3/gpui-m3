@@ -14,7 +14,7 @@ use gpui::{
     App, Bounds, ClipboardItem, ContentMask, Context, CursorStyle, ElementInputHandler,
     EntityInputHandler, EventEmitter, FocusHandle, Focusable, HighlightStyle, KeyBinding,
     MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point, Render,
-    ScrollStrategy, ScrollWheelEvent, ShapedLine, SharedString, TextRun, UTF16Selection,
+    ScrollStrategy, ScrollEvent, ShapedLine, SharedString, TextRun, UTF16Selection,
     UnderlineStyle, UniformListScrollHandle, Window, canvas, div, fill, font, point, prelude::*,
     px, size, uniform_list,
 };
@@ -88,13 +88,14 @@ pub(crate) fn code_editor_bindings() -> Vec<KeyBinding> {
     let word = "alt";
     #[cfg(not(target_os = "macos"))]
     let word = "ctrl";
-    let w = |key: &str| format!("{word}-{key}");
+    // `KeyBinding::new` wants `&'static str`; these few strings are built once per bind.
+    let w = |key: &str| -> &'static str { format!("{word}-{key}").leak() };
     vec![
         KeyBinding::new("backspace", Backspace, ctx),
         KeyBinding::new("shift-backspace", Backspace, ctx),
         KeyBinding::new("delete", Delete, ctx),
-        KeyBinding::new(&w("backspace"), DeleteWordLeft, ctx),
-        KeyBinding::new(&w("delete"), DeleteWordRight, ctx),
+        KeyBinding::new(w("backspace"), DeleteWordLeft, ctx),
+        KeyBinding::new(w("delete"), DeleteWordRight, ctx),
         KeyBinding::new("left", Left, ctx),
         KeyBinding::new("right", Right, ctx),
         KeyBinding::new("up", Up, ctx),
@@ -103,36 +104,36 @@ pub(crate) fn code_editor_bindings() -> Vec<KeyBinding> {
         KeyBinding::new("shift-right", SelectRight, ctx),
         KeyBinding::new("shift-up", SelectUp, ctx),
         KeyBinding::new("shift-down", SelectDown, ctx),
-        KeyBinding::new(&w("left"), WordLeft, ctx),
-        KeyBinding::new(&w("right"), WordRight, ctx),
-        KeyBinding::new(&w("shift-left"), SelectWordLeft, ctx),
-        KeyBinding::new(&w("shift-right"), SelectWordRight, ctx),
+        KeyBinding::new(w("left"), WordLeft, ctx),
+        KeyBinding::new(w("right"), WordRight, ctx),
+        KeyBinding::new(w("shift-left"), SelectWordLeft, ctx),
+        KeyBinding::new(w("shift-right"), SelectWordRight, ctx),
         KeyBinding::new("home", Home, ctx),
         KeyBinding::new("end", End, ctx),
         KeyBinding::new("shift-home", SelectHome, ctx),
         KeyBinding::new("shift-end", SelectEnd, ctx),
-        KeyBinding::new("secondary-home", DocStart, ctx),
-        KeyBinding::new("secondary-end", DocEnd, ctx),
-        KeyBinding::new("secondary-up", DocStart, ctx),
-        KeyBinding::new("secondary-down", DocEnd, ctx),
-        KeyBinding::new("secondary-shift-home", SelectDocStart, ctx),
-        KeyBinding::new("secondary-shift-end", SelectDocEnd, ctx),
+        KeyBinding::new(secondary!("home"), DocStart, ctx),
+        KeyBinding::new(secondary!("end"), DocEnd, ctx),
+        KeyBinding::new(secondary!("up"), DocStart, ctx),
+        KeyBinding::new(secondary!("down"), DocEnd, ctx),
+        KeyBinding::new(secondary!("shift-home"), SelectDocStart, ctx),
+        KeyBinding::new(secondary!("shift-end"), SelectDocEnd, ctx),
         KeyBinding::new("pageup", PageUp, ctx),
         KeyBinding::new("pagedown", PageDown, ctx),
         KeyBinding::new("shift-pageup", SelectPageUp, ctx),
         KeyBinding::new("shift-pagedown", SelectPageDown, ctx),
-        KeyBinding::new("secondary-a", SelectAll, ctx),
-        KeyBinding::new("secondary-c", Copy, ctx),
-        KeyBinding::new("secondary-x", Cut, ctx),
-        KeyBinding::new("secondary-v", Paste, ctx),
-        KeyBinding::new("secondary-z", Undo, ctx),
-        KeyBinding::new("secondary-shift-z", Redo, ctx),
-        KeyBinding::new("secondary-y", Redo, ctx),
+        KeyBinding::new(secondary!("a"), SelectAll, ctx),
+        KeyBinding::new(secondary!("c"), Copy, ctx),
+        KeyBinding::new(secondary!("x"), Cut, ctx),
+        KeyBinding::new(secondary!("v"), Paste, ctx),
+        KeyBinding::new(secondary!("z"), Undo, ctx),
+        KeyBinding::new(secondary!("shift-z"), Redo, ctx),
+        KeyBinding::new(secondary!("y"), Redo, ctx),
         KeyBinding::new("enter", Newline, ctx),
         KeyBinding::new("shift-enter", Newline, ctx),
         KeyBinding::new("tab", Indent, ctx),
         KeyBinding::new("shift-tab", Outdent, ctx),
-        KeyBinding::new("secondary-s", Save, ctx),
+        KeyBinding::new(secondary!("s"), Save, ctx),
         KeyBinding::new("escape", Cancel, ctx),
     ]
 }
@@ -412,8 +413,8 @@ impl CodeEditor {
         self.motion(cx, |b| b.set_selection(selection));
     }
 
-    pub fn focus(&self, window: &mut Window) {
-        window.focus(&self.focus_handle);
+    pub fn focus(&self, window: &mut Window, cx: &mut App) {
+        window.focus(&self.focus_handle, cx);
     }
 
     pub fn is_focused(&self, window: &Window) -> bool {
@@ -704,7 +705,7 @@ impl CodeEditor {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        window.focus(&self.focus_handle);
+        window.focus(&self.focus_handle, cx);
         let pos = self.pos_for_point(event.position);
         self.selecting = true;
         match event.click_count {
@@ -733,7 +734,7 @@ impl CodeEditor {
 
     fn on_scroll_wheel(
         &mut self,
-        event: &ScrollWheelEvent,
+        event: &ScrollEvent,
         _: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -876,7 +877,7 @@ impl CodeEditor {
                                 selection_color,
                             ));
                         }
-                        shaped.paint(origin, lh, window, cx).ok();
+                        shaped.paint(origin, lh, gpui::TextAlign::Left, None, window, cx).ok();
                         if let Some(x) = caret {
                             window.paint_quad(fill(
                                 Bounds::new(
@@ -1160,7 +1161,7 @@ impl Render for CodeEditor {
             self.buffer.line_count(),
             cx.processor(|this, range, window, cx| this.render_rows(range, window, cx)),
         )
-        .track_scroll(self.scroll.clone())
+        .track_scroll(&self.scroll)
         .size_full();
         // Sideways wheel deltas scroll the text horizontally (see `on_scroll_wheel`), not the list.
         list.style().restrict_scroll_to_axis = Some(true);
@@ -1218,7 +1219,7 @@ impl Render for CodeEditor {
             .on_mouse_move(cx.listener(Self::on_mouse_move))
             .on_mouse_up(MouseButton::Left, cx.listener(Self::on_mouse_up))
             .on_mouse_up_out(MouseButton::Left, cx.listener(Self::on_mouse_up))
-            .on_scroll_wheel(cx.listener(Self::on_scroll_wheel))
+            .on_scroll(cx.listener(Self::on_scroll_wheel))
             .child(list)
             // La barra va sobre el borde derecho, encima del lienzo del IME
             // (que no pinta nada): sigue el mismo handle de la lista uniforme

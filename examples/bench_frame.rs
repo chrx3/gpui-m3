@@ -1,6 +1,6 @@
 //! Measures the cost of a frame: `bench_frame shape` animates a shape (path); `bench_frame quad` animates a rectangle.
 use gpui::{
-    App, Application, Bounds, Context, Window, WindowBounds, WindowOptions, div, prelude::*, px,
+    App, Bounds, Context, Window, WindowBounds, WindowOptions, div, prelude::*, px,
     size,
 };
 use gpui_m3::{Shape, ShapeName, Theme};
@@ -30,7 +30,7 @@ impl Render for Bench {
 
 fn main() {
     let shape = std::env::args().nth(1).as_deref() == Some("shape");
-    Application::new()
+    gpui_platform::application()
         .with_assets(gpui_m3::Assets)
         .run(move |cx: &mut App| {
             gpui_m3::init(cx);
@@ -40,8 +40,8 @@ fn main() {
                     window_bounds: Some(WindowBounds::Windowed(bounds)),
                     ..Default::default()
                 },
-                |_, cx| cx.new(|_| Bench(shape)),
+                move |_, cx| cx.new(move |_| Bench(shape)),
             )
-            .unwrap();
+            .detach_and_log_err(cx);
         });
 }

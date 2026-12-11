@@ -703,7 +703,7 @@ impl RenderOnce for SplitButton {
         let menu = self.menu.filter(|_| self.open).map(|items| {
             let mut menu = super::Menu::new(super::child_id(&self.id, "menu"))
                 .width(self.menu_width)
-                .origin(gpui::Corner::TopLeft);
+                .origin(gpui::Anchor::TopLeft);
             for item in items {
                 menu = menu.item(item);
             }
@@ -729,7 +729,7 @@ impl RenderOnce for SplitButton {
             div().absolute().top(gpui::relative(1.)).left_0().child(
                 gpui::deferred(
                     gpui::anchored()
-                        .anchor(gpui::Corner::TopLeft)
+                        .anchor(gpui::Anchor::TopLeft)
                         .snap_to_window_with_margin(px(8.))
                         .child(wrap),
                 )

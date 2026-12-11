@@ -7,7 +7,7 @@ use std::time::{Duration, Instant};
 
 use gpui::{
     AnyElement, App, AppContext as _, Context, Entity, FontWeight, InteractiveElement, IntoElement,
-    ParentElement, Render, ScrollWheelEvent, SharedString, StatefulInteractiveElement, Styled,
+    ParentElement, Render, ScrollEvent, SharedString, StatefulInteractiveElement, Styled,
     Window, canvas, div, prelude::FluentBuilder as _, px,
 };
 use gpui_m3::{
@@ -778,7 +778,7 @@ impl Render for Page {
             .flex_col()
             .bg(s.surface)
             .text_color(s.on_surface)
-            .on_scroll_wheel(cx.listener(|page, event: &ScrollWheelEvent, _, cx| {
+            .on_scroll(cx.listener(|page, event: &ScrollEvent, _, cx| {
                 let delta = f32::from(event.delta.pixel_delta(px(20.)).y);
                 page.scroll_generation += 1;
                 page.scroll = (page.scroll - delta).clamp(0., page.max_scroll().max(0.));

@@ -146,7 +146,7 @@ impl TextSelection {
     pub fn edge_scroll_handle(&mut self, handle: ScrollHandle) {
         self.on_edge_scroll(move |delta, window, _| {
             let offset = handle.offset();
-            let top = (offset.y + delta).clamp(-handle.max_offset().height, px(0.));
+            let top = (offset.y + delta).clamp(-handle.max_offset().y, px(0.));
             handle.set_offset(point(offset.x, top));
             window.refresh();
         });
@@ -441,14 +441,6 @@ impl SelectionScope {
     }
 }
 
-impl IntoElement for SelectionScope {
-    type Element = Self;
-
-    fn into_element(self) -> Self {
-        self
-    }
-}
-
 impl Element for SelectionScope {
     type RequestLayoutState = AnyElement;
     type PrepaintState = ();
@@ -730,13 +722,13 @@ pub fn selection_root(state: &Entity<TextSelection>, root: Div, cx: &App) -> Div
 fn on_key(state: &Entity<TextSelection>, event: &KeyDownEvent, cx: &mut App) {
     let keys = &event.keystroke;
     let key = keys.key.as_str();
-    if keys.modifiers.secondary() && key == "c" {
+    if keys.modifiers.secondary(cx) && key == "c" {
         let text = state.read(cx).selected_text();
         if !text.is_empty() {
             cx.write_to_clipboard(ClipboardItem::new_string(text));
             cx.stop_propagation();
         }
-    } else if keys.modifiers.secondary() && key == "a" {
+    } else if keys.modifiers.secondary(cx) && key == "a" {
         state.update(cx, |s, cx| {
             if s.select_all() {
                 cx.notify();
@@ -849,7 +841,7 @@ fn follow(state: &Entity<TextSelection>, window: &mut Window) {
         });
         if s.read(cx).range().is_some() {
             let focus = s.read(cx).focus.clone();
-            window.focus(&focus);
+            window.focus(&focus, cx);
         }
     });
 }
@@ -1122,7 +1114,7 @@ fn press(state: &Entity<TextSelection>, key: Key, hitbox: gpui::Hitbox, window: 
         });
         if s.read(cx).range().is_some() {
             let focus = s.read(cx).focus.clone();
-            window.focus(&focus);
+            window.focus(&focus, cx);
         }
     });
 }

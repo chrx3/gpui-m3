@@ -5,7 +5,7 @@ use std::time::Instant;
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    AnyElement, App, Bounds, BoxShadow, ClickEvent, ContentMask, Corner, Div, Element, ElementId,
+    AnyElement, App, Bounds, BoxShadow, ClickEvent, ContentMask, Anchor, Div, Element, ElementId,
     FontWeight, GlobalElementId, Hsla, InspectorElementId, InteractiveElement, IntoElement,
     LayoutId, Length, ParentElement, Pixels, RenderOnce, ScrollHandle, SharedString,
     StatefulInteractiveElement, Styled, Window, anchored, deferred, div, point, px, relative,
@@ -28,12 +28,14 @@ pub fn shadow_pop(s: &Scheme) -> Vec<BoxShadow> {
             offset: point(px(0.), px(2.)),
             blur_radius: px(6.),
             spread_radius: px(0.),
+            inset: false,
         },
         BoxShadow {
             color: alpha(s.shadow, 0.85),
             offset: point(px(0.), px(10.)),
             blur_radius: px(28.),
             spread_radius: px(0.),
+            inset: false,
         },
     ]
 }
@@ -82,7 +84,7 @@ pub enum RevealOrigin {
     Edge(PopDirection),
     /// The surface corner that sits on the anchor (as in [`Popover::anchor`]): grows outward
     /// from it, down or up and sideways (`BottomLeft` grows up and to the right).
-    Corner(Corner),
+    Corner(Anchor),
 }
 
 impl From<PopDirection> for RevealOrigin {
@@ -91,8 +93,8 @@ impl From<PopDirection> for RevealOrigin {
     }
 }
 
-impl From<Corner> for RevealOrigin {
-    fn from(corner: Corner) -> Self {
+impl From<Anchor> for RevealOrigin {
+    fn from(corner: Anchor) -> Self {
         RevealOrigin::Corner(corner)
     }
 }
@@ -113,8 +115,8 @@ fn reveal_mask(bounds: Bounds<Pixels>, origin: RevealOrigin, progress: f32) -> B
     let (from_top, from_left) = match origin {
         RevealOrigin::Edge(direction) => (direction == PopDirection::Down, None),
         RevealOrigin::Corner(corner) => (
-            matches!(corner, Corner::TopLeft | Corner::TopRight),
-            Some(matches!(corner, Corner::TopLeft | Corner::BottomLeft)),
+            matches!(corner, Anchor::TopLeft | Anchor::TopRight),
+            Some(matches!(corner, Anchor::TopLeft | Anchor::BottomLeft)),
         ),
     };
     let reach_y = p * (h + m);
@@ -213,14 +215,6 @@ struct RevealMask {
     child: Option<AnyElement>,
 }
 
-impl IntoElement for RevealMask {
-    type Element = Self;
-
-    fn into_element(self) -> Self {
-        self
-    }
-}
-
 impl Element for RevealMask {
     type RequestLayoutState = AnyElement;
     type PrepaintState = ();
@@ -305,8 +299,8 @@ pub struct Popover {
     gap: Pixels,
     max_height: Option<Pixels>,
     direction: PopDirection,
-    anchor: Option<Corner>,
-    origin: Option<Corner>,
+    anchor: Option<Anchor>,
+    origin: Option<Anchor>,
     on_dismiss: Option<ClickHandler>,
     header: Option<AnyElement>,
     footer: Option<AnyElement>,
@@ -336,11 +330,11 @@ impl Popover {
 
     /// Floats over the window: `corner` is the popover corner that sits on the anchor point
     /// (`BottomLeft` opens up and to the right). Sets the entrance direction to match.
-    pub fn anchor(mut self, corner: Corner) -> Self {
+    pub fn anchor(mut self, corner: Anchor) -> Self {
         self.anchor = Some(corner);
         self.direction = match corner {
-            Corner::TopLeft | Corner::TopRight => PopDirection::Down,
-            Corner::BottomLeft | Corner::BottomRight => PopDirection::Up,
+            Anchor::BottomLeft | Anchor::BottomRight | Anchor::BottomCenter => PopDirection::Up,
+            _ => PopDirection::Down,
         };
         self
     }
@@ -408,11 +402,11 @@ impl Popover {
     /// For a popover placed by the app: the corner next to what opened it, which the entrance
     /// grows from (an anchored popover already grows from its [`Popover::anchor`] corner).
     /// Also sets the direction to match.
-    pub fn origin(mut self, corner: Corner) -> Self {
+    pub fn origin(mut self, corner: Anchor) -> Self {
         self.origin = Some(corner);
         self.direction = match corner {
-            Corner::TopLeft | Corner::TopRight => PopDirection::Down,
-            Corner::BottomLeft | Corner::BottomRight => PopDirection::Up,
+            Anchor::BottomLeft | Anchor::BottomRight | Anchor::BottomCenter => PopDirection::Up,
+            _ => PopDirection::Down,
         };
         self
     }
@@ -447,7 +441,7 @@ impl RenderOnce for Popover {
             .text_color(s.on_surface);
         // The fixed controls: above or below the content, or both on the anchor side.
         let up = match self.origin.or(self.anchor) {
-            Some(corner) => matches!(corner, Corner::BottomLeft | Corner::BottomRight),
+            Some(corner) => matches!(corner, Anchor::BottomLeft | Anchor::BottomRight),
             None => self.direction == PopDirection::Up,
         };
         let (mut above, mut below): (Vec<AnyElement>, Vec<AnyElement>) = (Vec::new(), Vec::new());
@@ -556,7 +550,7 @@ pub struct Menu {
     padding: Pixels,
     radius: Pixels,
     direction: PopDirection,
-    origin: Option<Corner>,
+    origin: Option<Anchor>,
     header: Option<AnyElement>,
     footer: Option<AnyElement>,
     back: Option<(SharedString, ClickHandler)>,
@@ -635,11 +629,11 @@ impl Menu {
     /// The menu corner that sits next to what opened it (the corner given to `anchored`):
     /// the menu grows out of that corner, sideways as well (see [`reveal`]). Also sets the
     /// direction to match.
-    pub fn origin(mut self, corner: Corner) -> Self {
+    pub fn origin(mut self, corner: Anchor) -> Self {
         self.origin = Some(corner);
         self.direction = match corner {
-            Corner::TopLeft | Corner::TopRight => PopDirection::Down,
-            Corner::BottomLeft | Corner::BottomRight => PopDirection::Up,
+            Anchor::BottomLeft | Anchor::BottomRight | Anchor::BottomCenter => PopDirection::Up,
+            _ => PopDirection::Down,
         };
         self
     }
@@ -837,7 +831,7 @@ impl RenderOnce for Menu {
                 }
                 for item in group {
                     let id = ElementId::NamedChild(
-                        Box::new(self.id.clone()),
+                        std::sync::Arc::new(self.id.clone()),
                         format!("item-{n}").into(),
                     );
                     let delay = n.min(4) as f32 * ITEM_STAGGER;
@@ -1794,18 +1788,18 @@ mod tests {
 
     #[test]
     fn a_corner_reveal_grows_away_from_its_corner() {
-        let start = reveal_mask(card(), Corner::TopRight.into(), 0.);
+        let start = reveal_mask(card(), Anchor::TopRight.into(), 0.);
         assert_eq!(start.top(), px(200. - REVEAL_SHADOW));
         assert_eq!(start.right(), px(300. + REVEAL_SHADOW));
         assert!(start.left() > card().left());
-        let open = reveal_mask(card(), Corner::TopRight.into(), 1.);
+        let open = reveal_mask(card(), Anchor::TopRight.into(), 1.);
         assert!(open.left() <= card().left() - px(REVEAL_SHADOW) + px(0.01));
         assert!(open.bottom() >= card().bottom() + px(REVEAL_SHADOW) - px(0.01));
     }
 
     #[test]
     fn the_bounce_past_the_end_is_not_drawn() {
-        let open = reveal_mask(card(), Corner::BottomLeft.into(), 1.);
-        assert_eq!(reveal_mask(card(), Corner::BottomLeft.into(), 1.1), open);
+        let open = reveal_mask(card(), Anchor::BottomLeft.into(), 1.);
+        assert_eq!(reveal_mask(card(), Anchor::BottomLeft.into(), 1.1), open);
     }
 }

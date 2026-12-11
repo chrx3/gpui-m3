@@ -981,7 +981,7 @@ impl Render<'_> {
                 0
             }
         };
-        ElementId::NamedChild(Box::new(self.id.clone()), format!("{part}{n}").into())
+        ElementId::NamedChild(std::sync::Arc::new(self.id.clone()), format!("{part}{n}").into())
     }
 
     fn rich(&mut self, rich: &RichText, weight: FontWeight) -> AnyElement {

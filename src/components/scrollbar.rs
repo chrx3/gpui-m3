@@ -78,9 +78,9 @@ impl ScrollTarget {
     /// Cuánto hay por recorrer, en px. Cero si el contenido cabe entero.
     pub fn max_offset(&self) -> f32 {
         match self {
-            ScrollTarget::Handle(handle) => f32::from(handle.max_offset().height).max(0.),
+            ScrollTarget::Handle(handle) => f32::from(handle.max_offset().y).max(0.),
             ScrollTarget::List(state) => {
-                f32::from(state.max_offset_for_scrollbar().height).max(0.)
+                f32::from(state.max_offset_for_scrollbar().y).max(0.)
             }
             ScrollTarget::Uniform(handle) => {
                 let state = handle.0.borrow();
@@ -328,10 +328,10 @@ fn show_transient(state: Entity<ScrollbarState>, cx: &mut App) {
                     false
                 }
             });
-            match hidden {
-                Ok(false) => continue,
-                _ => break,
+            if !hidden {
+                continue;
             }
+            break;
         }
     })
     .detach();
@@ -790,12 +790,12 @@ mod tests {
             window.draw(
                 Point::new(px(0.), px(0.)),
                 Size::new(px(300.), px(200.)),
-                |_window, cx| cx.new(|_| TestView { handle: drawn_handle.clone() }),
+                |_window, cx| cx.new(|_| TestView { handle: drawn_handle.clone() }).into_element(),
             );
         };
         draw(&mut window);
         // Rueda un poco dentro del área que se desplaza.
-        window.simulate_event(gpui::ScrollWheelEvent {
+        window.simulate_event(gpui::ScrollEvent {
             position: point(px(100.), px(100.)),
             delta: gpui::ScrollDelta::Pixels(point(px(0.), px(-240.))),
             ..Default::default()
@@ -806,7 +806,7 @@ mod tests {
         draw(&mut window);
         // Y la rueda sobre la franja misma también desplaza: la franja no se
         // queda con el evento (su hitbox no oculta a la del contenedor).
-        window.simulate_event(gpui::ScrollWheelEvent {
+        window.simulate_event(gpui::ScrollEvent {
             position: point(px(292.), px(100.)),
             delta: gpui::ScrollDelta::Pixels(point(px(0.), px(-120.))),
             ..Default::default()

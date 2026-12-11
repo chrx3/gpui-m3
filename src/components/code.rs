@@ -6,7 +6,7 @@ use std::time::{Duration, Instant};
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
     App, ClipboardItem, DispatchPhase, ElementId, HitboxBehavior, InteractiveElement, IntoElement,
-    ParentElement, Pixels, RenderOnce, ScrollHandle, ScrollWheelEvent, SharedString,
+    ParentElement, Pixels, RenderOnce, ScrollHandle, ScrollEvent, SharedString,
     StatefulInteractiveElement, Styled, StyledText, Window, canvas, div, point, px, relative,
 };
 
@@ -528,7 +528,7 @@ impl RenderOnce for CodeBlock {
                                                 let scroll = scroll.clone();
                                                 let current_view = window.current_view();
                                                 window.on_mouse_event(
-                                                    move |event: &ScrollWheelEvent, phase, window, cx| {
+                                                    move |event: &ScrollEvent, phase, window, cx| {
                                                         if phase != DispatchPhase::Capture
                                                             || !hitbox.should_handle_scroll(window)
                                                         {
@@ -552,7 +552,7 @@ impl RenderOnce for CodeBlock {
                                                         let max = scroll.max_offset();
                                                         if dx != px(0.) {
                                                             let next = (offset.x + dx)
-                                                                .clamp(-max.width, px(0.));
+                                                                .clamp(-max.x, px(0.));
                                                             if next != offset.x {
                                                                 scroll.set_offset(point(next, offset.y));
                                                                 cx.notify(current_view);
@@ -560,7 +560,7 @@ impl RenderOnce for CodeBlock {
                                                             }
                                                         } else if dy != px(0.) {
                                                             let next = (offset.y + dy)
-                                                                .clamp(-max.height, px(0.));
+                                                                .clamp(-max.y, px(0.));
                                                             if next != offset.y {
                                                                 scroll.set_offset(point(offset.x, next));
                                                                 cx.notify(current_view);
@@ -635,7 +635,7 @@ impl RenderOnce for CopyPill {
             let timer = cx.background_executor().timer(COPIED_FOR);
             cx.spawn(async move |cx| {
                 timer.await;
-                at.update(cx, |_, cx| cx.notify()).ok();
+                at.update(cx, |_, cx| cx.notify());
             })
             .detach();
         })

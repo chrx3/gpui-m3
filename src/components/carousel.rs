@@ -12,7 +12,7 @@ use gpui::prelude::FluentBuilder as _;
 use gpui::{
     AnyElement, App, Bounds, ElementId, FontWeight, HitboxBehavior, Hsla, ImageSource, InteractiveElement,
     IntoElement, KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
-    ObjectFit, ParentElement, Pixels, RenderOnce, ScrollWheelEvent, SharedString, Styled,
+    ObjectFit, ParentElement, Pixels, RenderOnce, ScrollEvent, SharedString, Styled,
     StyledImage, Window, canvas, div, img, px,
 };
 
@@ -574,7 +574,7 @@ impl Carousel {
 
 /// Id of the state of item `index`.
 fn item_key(id: &ElementId, index: usize) -> ElementId {
-    ElementId::NamedChild(Box::new(id.clone()), format!("item-{index}").into())
+    ElementId::NamedChild(std::sync::Arc::new(id.clone()), format!("item-{index}").into())
 }
 
 impl RenderOnce for Carousel {
@@ -791,7 +791,7 @@ impl RenderOnce for Carousel {
                         {
                             return;
                         }
-                        window.focus(&handle);
+                        window.focus(&handle, cx);
                         st.update(cx, |sc, cx| {
                             sc.begin_drag(along(e.position), Instant::now());
                             cx.notify();
@@ -846,7 +846,7 @@ impl RenderOnce for Carousel {
             .when(self.width.is_none() && !vertical, |d| d.w_full())
             .when(vertical && self.width.is_none(), |d| d.w(px(cross)))
             .when(self.on_select.is_some(), |d| d.cursor_pointer())
-            .on_scroll_wheel(move |e: &ScrollWheelEvent, _, cx| {
+            .on_scroll(move |e: &ScrollEvent, _, cx| {
                 let delta = e.delta.pixel_delta(px(40.));
                 let delta = f32::from(if vertical {
                     delta.y

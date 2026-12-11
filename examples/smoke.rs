@@ -1,5 +1,5 @@
 use gpui::{
-    App, Application, Bounds, Context, Window, WindowBounds, WindowOptions, div, prelude::*, px,
+    App, Bounds, Context, Window, WindowBounds, WindowOptions, div, prelude::*, px,
     size,
 };
 use gpui_m3::{Button, Fab, IconButton, Theme};
@@ -50,7 +50,7 @@ impl Render for Smoke {
 }
 
 fn main() {
-    Application::new()
+    gpui_platform::application()
         .with_assets(gpui_m3::Assets)
         .run(|cx: &mut App| {
             gpui_m3::init(cx);
@@ -62,7 +62,7 @@ fn main() {
                 },
                 |_, cx| cx.new(|_| Smoke),
             )
-            .unwrap();
+            .detach_and_log_err(cx);
             cx.activate(true);
         });
 }

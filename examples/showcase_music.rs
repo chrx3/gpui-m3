@@ -13,12 +13,13 @@
 //!   short scripted clip and prints `SHOWCASE_CLIP: done`. Both print `SHOWCASE_EVENT t=<ms> <name>`
 //!   lines, with t counted from the first frame drawn. `SHOWCASE_EXIT=1` quits after a script.
 
+use gpui::TaskExt as _;
 use std::cell::Cell;
 use std::rc::Rc;
 use std::time::Duration;
 
 use gpui::{
-    AnyView, App, AppContext as _, Application, Bounds, Context, Entity, IntoElement,
+    AnyView, App, AppContext as _, Bounds, Context, Entity, IntoElement,
     ParentElement, Pixels, Point, Render, StyleRefinement, Styled, TitlebarOptions, Window,
     WindowBounds, WindowOptions, canvas, div, point, prelude::FluentBuilder as _, px, size,
 };
@@ -146,9 +147,9 @@ impl Shell {
                         });
                         finished
                     })
-                    .unwrap_or(false);
+                    ;
                 if finished {
-                    cx.update(|cx| model.update(cx, |m, cx| m.next(cx))).ok();
+                    cx.update(|cx| model.update(cx, |m, cx| m.next(cx)));
                 }
             }
         })
@@ -533,7 +534,7 @@ fn env_f32(name: &str) -> Option<f32> {
 }
 
 fn main() {
-    Application::new()
+    gpui_platform::application()
         .with_assets(ShowcaseAssets)
         .run(|cx: &mut App| {
             gpui_m3::init(cx);
@@ -606,7 +607,7 @@ fn main() {
                     }),
                     ..Default::default()
                 },
-                |window, cx| {
+                move |window, cx| {
                     let model = cx.new(|_| state);
                     let shell = cx.new(|cx| Shell::new(model, window, cx));
                     if open_search {
@@ -616,7 +617,7 @@ fn main() {
                     shell
                 },
             )
-            .unwrap();
+            .detach_and_log_err(cx);
             cx.activate(true);
         });
 }
