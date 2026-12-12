@@ -1297,17 +1297,35 @@ impl Render<'_> {
             }
         }
         let total: f32 = weights.iter().sum();
+        // Lo menos que mide cada columna: su palabra más larga (no se parte una
+        // palabra) más el relleno. Repartir solo por peso dejaba las columnas de
+        // números más angostas que su `min_w`; se salían del ancho de la tabla y su
+        // `overflow_hidden` las cortaba sin dejar nada que desplazar.
+        let char_w = self.size * 0.95 * 0.6;
+        let mut mins = vec![56f32; columns];
+        for row in std::iter::once(head).chain(rows.iter().map(Vec::as_slice)) {
+            for (c, cell) in row.iter().enumerate() {
+                let word = cell.text.split_whitespace().map(|w| w.chars().count()).max().unwrap_or(0).min(24);
+                mins[c] = mins[c].max(word as f32 * char_w + 22.);
+            }
+        }
+        let min_sum: f32 = mins.iter().sum();
+        // El ancho de cada columna: su mínimo más una parte del sobrante según su peso.
+        let col_widths = |inner: f32| -> Vec<f32> {
+            let extra = (inner - min_sum).max(0.);
+            mins.iter().zip(&weights).map(|(m, w)| m + extra * (w / total)).collect()
+        };
         // El texto de GPUI, medido sin un ancho definido, devuelve el tamaño de su medición
         // anterior: con columnas en porcentaje cada fila salía de otro ancho y el texto se
         // montaba sobre la siguiente. Las columnas se reparten en píxeles a partir del ancho
         // visible del cuadro anterior; solo el primer cuadro usa porcentajes.
         let id = self.next_id("table");
         let measured = window.use_keyed_state(key(&id, "width"), cx, |_, _| px(0.));
-        let min_width = px(columns as f32 * 72.);
+        let min_width = px(min_sum + 2.);
         let last = *measured.read(cx);
         let width = (last > px(0.)).then(|| last.max(min_width));
         // Sin el borde de la tabla, que es de 1 px por lado.
-        let inner = width.map(|w| w - px(2.));
+        let cols = width.map(|w| col_widths(f32::from(w - px(2.))));
         let row_el = |cells: &[RichText], header: bool, last: bool, this: &mut Self| {
             let mut row = div()
                 .flex()
@@ -1339,11 +1357,10 @@ impl Render<'_> {
                     )
                 });
                 let cell = div()
-                    .map(|d| match inner {
-                        Some(inner) => d.flex_none().w(inner * (weight / total)),
-                        None => d.w(relative(weight / total)),
+                    .map(|d| match &cols {
+                        Some(cols) => d.flex_none().w(px(cols[c])),
+                        None => d.w(relative(weight / total)).min_w(px(mins[c])),
                     })
-                    .min_w(px(48.))
                     .px(px(10.))
                     .py(px(4.))
                     .when(c + 1 < columns, |d| {
