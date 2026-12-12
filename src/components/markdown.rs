@@ -13,7 +13,7 @@ use gpui::prelude::FluentBuilder as _;
 use gpui::{
     AnyElement, App, Bounds, ElementId, Font, FontFeatures, FontStyle, FontWeight, Hsla,
     InteractiveElement, InteractiveText, IntoElement, ParentElement, Pixels, RenderOnce,
-    SharedString, StatefulInteractiveElement, StrikethroughStyle, Styled, StyledText, TextLayout,
+    ScrollHandle, SharedString, StatefulInteractiveElement, StrikethroughStyle, Styled, StyledText, TextLayout,
     TextRun, Window, canvas, div, point, px, relative,
 };
 use pulldown_cmark::{Alignment, CodeBlockKind, Event, Options, Parser, Tag, TagEnd};
@@ -1397,12 +1397,51 @@ impl Render<'_> {
         .top_0()
         .left_0()
         .size_full();
+        // A table wider than the message scrolls on its own, with a thin bar
+        // under it that shows how much is out of sight. `min_w_0` + `w_full`: as a
+        // flex child it would otherwise grow to the table's width and the
+        // ancestors would clip the columns instead of this box scrolling.
+        let scroll = window
+            .use_keyed_state(key(&id, "scroll"), cx, |_, _| ScrollHandle::new())
+            .read(cx)
+            .clone();
+        let (offset, max) = (-scroll.offset().x, scroll.max_offset().x);
+        let visible = scroll.bounds().size.width;
+        let bar = (max > px(1.) && visible > px(0.)).then(|| {
+            let thumb = (visible * (f32::from(visible) / f32::from(visible + max))).max(px(24.));
+            let left = (visible - thumb) * (f32::from(offset) / f32::from(max)).clamp(0., 1.);
+            div()
+                .h(px(8.))
+                .w_full()
+                .relative()
+                .child(
+                    div()
+                        .absolute()
+                        .top(px(3.))
+                        .left(left)
+                        .w(thumb)
+                        .h(px(3.))
+                        .rounded_full()
+                        .bg(s.on_surface_variant.opacity(0.4)),
+                )
+        });
         div()
-            .id(id)
-            .relative()
-            .overflow_x_scroll()
-            .child(table)
-            .child(measure)
+            .flex()
+            .flex_col()
+            .w_full()
+            .min_w_0()
+            .child(
+                div()
+                    .id(id)
+                    .relative()
+                    .w_full()
+                    .min_w_0()
+                    .overflow_x_scroll()
+                    .track_scroll(&scroll)
+                    .child(table)
+                    .child(measure),
+            )
+            .children(bar)
             .into_any_element()
     }
 
