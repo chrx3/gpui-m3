@@ -15,6 +15,8 @@ Esfuerzo que se arrastra, botón de error, filas y paleta con más contexto / A 
 - **Nuevo:** Menu::pin_to_anchor: la fila «atrás», la cabecera y el pie quedan del lado del ancla (bajo la lista si el menú abre hacia arriba, sobre ella si abre hacia abajo), así que no cambian de lugar cuando la lista crece o se achica
 - **Nuevo:** Popover y BottomSheet: header y footer fijos fuera del scroll, y pin_to_anchor para dejarlos del lado del ancla (como en Menu)
 - **Nuevo:** IconTabs::labeled: todas las pestañas muestran su nombre junto al ícono y se reparten el ancho por igual
+- **Corregido:** DividerLabel::pending: la onda se mueve unos segundos al aparecer (y cada vez que vuelve a quedar pendiente) y después queda quieta sin pedir cuadros; antes redibujaba la vista 30 veces por segundo mientras el cambio siguiera pendiente
+- **Corregido:** frame-stats: el aviso de id de elemento duplicado sale solo cuando el objetivo de un resorte vuelve al que acaba de dejar (A → B → A), no con cualquier cambio en el mismo cuadro, que al escribir daba falsos avisos
 
 ### English
 
@@ -27,6 +29,8 @@ Esfuerzo que se arrastra, botón de error, filas y paleta con más contexto / A 
 - **New:** Menu::pin_to_anchor: the back row, the header and the footer stay on the anchor side (under the list when the menu opens upward, above it when it opens downward), so they do not move when the list grows or shrinks
 - **New:** Popover and BottomSheet: a fixed header and footer outside the scroll, and pin_to_anchor to keep them on the anchor side (as in Menu)
 - **New:** IconTabs::labeled: every tab shows its name next to the icon and they share the width equally
+- **Fixed:** DividerLabel::pending: the wave flows for a few seconds when it appears (and each time it turns pending again) and then rests, asking for no frames; it used to redraw the view 30 times a second for as long as the change was pending
+- **Fixed:** frame-stats: the duplicate element id warning only shows when a spring's target goes back to the one it just left (A → B → A), not on any change within the same frame, which gave false warnings while typing
 
 ## 0.2.5 — 2026-11-17
 

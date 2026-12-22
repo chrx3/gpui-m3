@@ -439,6 +439,9 @@ pub struct SpringValue<const N: usize> {
     velocity: [f32; N],
     start: Instant,
     settled: bool,
+    /// Target and spring before the last retarget, to spot two elements sharing an id.
+    #[cfg(feature = "frame-stats")]
+    previous: Option<([f32; N], Spring)>,
 }
 
 impl<const N: usize> SpringValue<N> {
@@ -450,7 +453,15 @@ impl<const N: usize> SpringValue<N> {
             velocity: [0.; N],
             start: Instant::now(),
             settled: true,
+            #[cfg(feature = "frame-stats")]
+            previous: None,
         }
+    }
+
+    /// Whether retargeting to `target` undoes the last retarget (A → B → A).
+    #[cfg(feature = "frame-stats")]
+    fn flips_back(&self, target: [f32; N], spring: Spring) -> bool {
+        (target != self.target || spring != self.spring) && self.previous == Some((target, spring))
     }
 
     /// Current value and velocity.
@@ -480,6 +491,10 @@ impl<const N: usize> SpringValue<N> {
             for i in 0..N {
                 self.offset[i] = value[i] - target[i];
                 self.velocity[i] = velocity[i];
+            }
+            #[cfg(feature = "frame-stats")]
+            {
+                self.previous = Some((self.target, self.spring));
             }
             self.target = target;
             self.spring = spring;
@@ -566,11 +581,12 @@ fn animate_inner<const N: usize>(
         }
         let now = Instant::now();
         let t = now.duration_since(s.start).as_secs_f32() / settings.time_scale.max(0.01);
-        // Retargeted again right after starting: two live elements share this id and keep
-        // flipping each other's target every frame, so the window never stops redrawing.
+        // Back to the target it just left, within the same frame: two live elements share this
+        // id and keep flipping it, so the window never stops redrawing. A new target alone is
+        // not that (typing draws twice in a row and the second pass may measure differently).
         #[cfg(feature = "frame-stats")]
-        if (target != s.target || spring != s.spring) && t < 0.004 {
-            log::warn!("spring {label:?} retargeted twice within a frame (duplicate element id)");
+        if t < 0.004 && s.flips_back(target, spring) {
+            log::warn!("spring {label:?} flipped back within a frame (duplicate element id)");
         }
         (s.update(target, spring, t, now), s)
     });
@@ -1170,6 +1186,23 @@ mod tests {
         assert_eq!(enter(SharedAxis::X, false), (-30., 0.));
         assert_eq!(enter(SharedAxis::Y, true), (0., 30.));
         assert_eq!(enter(SharedAxis::Z, false), (0., 0.));
+    }
+
+    #[cfg(feature = "frame-stats")]
+    #[test]
+    fn only_a_flip_back_looks_like_a_shared_id() {
+        let spring = Spring::EFFECTS;
+        let mut value = SpringValue::new(spring, [0.]);
+        let now = Instant::now();
+        // A first change and one more right after it: a layout measured twice.
+        assert!(!value.flips_back([1.], spring));
+        value.update([1.], spring, 0., now);
+        assert!(!value.flips_back([2.], spring));
+        value.update([2.], spring, 0., now);
+        // The same target again is no change; the one just left is another element's.
+        assert!(!value.flips_back([2.], spring));
+        assert!(!value.flips_back([0.], spring));
+        assert!(value.flips_back([1.], spring));
     }
 
     #[test]
