@@ -57,6 +57,11 @@
           "kind": "fixed",
           "es": "DividerLabel::pending: la onda se mueve unos segundos al aparecer (y cada vez que vuelve a quedar pendiente) y después queda quieta sin pedir cuadros; antes redibujaba la vista 30 veces por segundo mientras el cambio siguiera pendiente",
           "en": "DividerLabel::pending: the wave flows for a few seconds when it appears (and each time it turns pending again) and then rests, asking for no frames; it used to redraw the view 30 times a second for as long as the change was pending"
+        },
+        {
+          "kind": "fixed",
+          "es": "frame-stats: el aviso de id de elemento duplicado sale solo cuando el objetivo de un resorte vuelve al que acaba de dejar (A → B → A), no con cualquier cambio en el mismo cuadro, que al escribir daba falsos avisos",
+          "en": "frame-stats: the duplicate element id warning only shows when a spring's target goes back to the one it just left (A → B → A), not on any change within the same frame, which gave false warnings while typing"
         }
       ]
     },
