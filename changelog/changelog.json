@@ -52,6 +52,11 @@
           "kind": "new",
           "es": "IconTabs::labeled: todas las pestañas muestran su nombre junto al ícono y se reparten el ancho por igual",
           "en": "IconTabs::labeled: every tab shows its name next to the icon and they share the width equally"
+        },
+        {
+          "kind": "fixed",
+          "es": "DividerLabel::pending: la onda se mueve unos segundos al aparecer (y cada vez que vuelve a quedar pendiente) y después queda quieta sin pedir cuadros; antes redibujaba la vista 30 veces por segundo mientras el cambio siguiera pendiente",
+          "en": "DividerLabel::pending: the wave flows for a few seconds when it appears (and each time it turns pending again) and then rests, asking for no frames; it used to redraw the view 30 times a second for as long as the change was pending"
         }
       ]
     },

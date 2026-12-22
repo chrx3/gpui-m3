@@ -2,6 +2,7 @@
 
 use std::f32::consts::TAU;
 use std::rc::Rc;
+use std::time::Instant;
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
@@ -10,7 +11,7 @@ use gpui::{
 };
 
 use super::{ClickHandler, Icon, IconButton, Shape, paint_polyline};
-use crate::motion::{Spring, continuous_at, entrance, key};
+use crate::motion::{MotionSettings, Spring, continuous_at, elapsed, element_state, entrance, key};
 use crate::shapes::{ShapeName, Tone};
 use crate::theme::{Theme, alpha, font_family};
 
@@ -64,7 +65,7 @@ impl DividerLabel {
     }
 
     /// Not applied yet (a model chosen for the next message): an outlined pill and, with
-    /// [`DividerLabel::pill`], waves that flow.
+    /// [`DividerLabel::pill`], waves that flow for a few seconds and then rest.
     pub fn pending(mut self, pending: bool) -> Self {
         self.pending = pending;
         self
@@ -107,7 +108,7 @@ fn divider_line(
                     let points: Vec<_> = (0..=steps)
                         .map(|i| {
                             let x = from + (to - from) * i as f32 / steps as f32;
-                            let y = cy - 1.75 * (((x - x0) - phase) / 20. * TAU).sin();
+                            let y = cy - 1.75 * (((x - x0) - phase) / WAVE_LENGTH * TAU).sin();
                             point(px(x), px(y))
                         })
                         .collect();
@@ -142,6 +143,40 @@ fn divider_line(
     .h(px(height))
 }
 
+/// A pill divider's wave: its wavelength in px and the seconds it takes to travel it.
+const WAVE_LENGTH: f32 = 20.;
+const WAVE_PERIOD: f32 = 1.4;
+/// Wavelengths a pending divider's wave travels before resting. A whole number, so it stops in
+/// the pose it is drawn in at rest, without a jump.
+const WAVE_CYCLES: f32 = 2.;
+
+/// Offset of the wave `t` seconds after a divider turned pending, or `None` once it is at rest
+/// (at offset 0) and needs no more frames.
+fn wave_offset(t: f32) -> Option<f32> {
+    (t < WAVE_CYCLES * WAVE_PERIOD).then(|| (t / WAVE_PERIOD).fract() * WAVE_LENGTH)
+}
+
+/// The offset of a pending divider's wave this frame. It flows for a few seconds and then holds
+/// still: a model switch waits as long as the user does not send, and every frame of the wave
+/// redraws the whole view. The start is element state that is only read while pending, so a
+/// divider that turns pending again (or comes back into view) flows again.
+fn pending_wave(id: &ElementId, window: &mut Window, cx: &mut App) -> f32 {
+    let start = element_state(key(id, "wave"), window, |start: Option<Instant>, _| {
+        let start = start.unwrap_or_else(Instant::now);
+        (start, start)
+    });
+    if MotionSettings::get(cx).reduced {
+        return 0.;
+    }
+    match wave_offset(elapsed(start, cx)) {
+        Some(offset) => {
+            continuous_at(30., window, cx);
+            offset
+        }
+        None => 0.,
+    }
+}
+
 impl RenderOnce for DividerLabel {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let s = *Theme::of(cx);
@@ -151,7 +186,7 @@ impl RenderOnce for DividerLabel {
         let wave = (pill).then(|| {
             if self.pending {
                 // model-wave: the mask moves one wavelength every 1.4 s.
-                (continuous_at(30., window, cx) / 1.4).fract() * 20.
+                pending_wave(&self.id, window, cx)
             } else {
                 0.
             }
@@ -454,5 +489,27 @@ impl RenderOnce for Banner {
             .child(text.when(has_actions, |d| d.min_w(px(140.))))
             .children(self.actions.into_iter().map(|a| div().flex_none().child(a)))
             .children(close)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_pending_wave_flows_and_rests_where_it_started() {
+        assert_eq!(wave_offset(0.), Some(0.));
+        assert!(wave_offset(0.7).is_some_and(|offset| offset > 0.));
+        // Past a few seconds it asks for nothing more.
+        assert_eq!(wave_offset(3.), None);
+        assert_eq!(wave_offset(3600.), None);
+        // The last frame before resting is one 30 fps step short of offset 0 (a whole
+        // wavelength), so resting does not jump.
+        let end = (0..)
+            .map(|i| i as f32 / 300.)
+            .find(|t| wave_offset(*t).is_none())
+            .unwrap();
+        let last = wave_offset(end - 1. / 30.).unwrap();
+        assert!(WAVE_LENGTH - last < 0.5, "jumps from {last} px");
     }
 }
