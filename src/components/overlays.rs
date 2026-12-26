@@ -3,14 +3,15 @@
 use std::rc::Rc;
 
 use gpui::{
-    AnyElement, AnyView, App, AppContext, ClickEvent, Context, ElementId, FontWeight, Hsla,
+    AnyElement, AnyView, App, AppContext, Bounds, ClickEvent, Context, ElementId, FontWeight, Hsla,
     InteractiveElement, IntoElement, MouseButton, ParentElement, Pixels, Point, Render, RenderOnce,
-    Rgba, SharedString, StatefulInteractiveElement, Styled, Window, anchored, deferred, div, px,
+    Rgba, SharedString, StatefulInteractiveElement, Styled, Window, anchored, canvas, deferred,
+    div, fill, point, px, size,
 };
 
 use gpui::prelude::FluentBuilder as _;
 
-use super::{ClickHandler, RoundedExt, all};
+use super::ClickHandler;
 use crate::motion::{Spring, animate_f32, entrance, key};
 use crate::theme::{Scheme, Theme, alpha, font_family};
 
@@ -381,7 +382,8 @@ impl Render for Tooltip {
     }
 }
 
-/// Linear progress meter (a usage meter): a rounded track with a spring-animated fill.
+/// Linear progress meter (a usage meter): a spring-animated fill, a gap, the track that is left and
+/// a stop dot at its end.
 #[derive(IntoElement)]
 pub struct LinearProgress {
     id: ElementId,
@@ -405,8 +407,8 @@ impl LinearProgress {
         self
     }
 
-    /// Fills with the error color instead of the primary one: a meter that went over its
-    /// limit (the context is almost full).
+    /// Fills with the error color instead of the primary one, stop dot included: a meter that went
+    /// over its limit (the context is almost full).
     pub fn danger(mut self, danger: bool) -> Self {
         self.danger = danger;
         self
@@ -423,19 +425,127 @@ impl RenderOnce for LinearProgress {
             window,
             cx,
         );
-        let radius = self.height / 2.;
-        div()
-            .w_full()
-            .h(self.height)
-            .corners(all(radius))
-            .bg(s.secondary_container)
-            .overflow_hidden()
-            .child(
-                div()
-                    .h_full()
-                    .w(gpui::relative(value.clamp(0., 1.)))
-                    .corners(all(radius))
-                    .bg(if self.danger { s.error } else { s.primary }),
-            )
+        let active = if self.danger { s.error } else { s.primary };
+        let track = s.secondary_container;
+        canvas(
+            |_, _, _| {},
+            move |bounds, _, window, _| {
+                // Quads snap to whole pixels edge by edge. Snapping the end of the fill first
+                // keeps the gap from changing width while the bar moves.
+                let end = bounds.left() + bounds.size.width * value.clamp(0., 1.);
+                let parts = LinearParts::new(bounds, window.pixel_snap(end));
+                for (part, color) in [
+                    (parts.fill, active),
+                    (parts.track, track),
+                    (parts.stop, active),
+                ] {
+                    if !part.is_empty() {
+                        window.paint_quad(fill(part, color).corner_radii(part.size.height / 2.));
+                    }
+                }
+            },
+        )
+        .w_full()
+        .h(self.height)
+    }
+}
+
+/// Space between the fill and the track of a [`LinearProgress`].
+const LINEAR_GAP: Pixels = px(4.);
+/// Diameter of its stop dot, on tracks at least this tall.
+const LINEAR_STOP: Pixels = px(4.);
+
+/// Where a [`LinearProgress`] paints each of its parts.
+#[derive(Debug, PartialEq)]
+struct LinearParts {
+    fill: Bounds<Pixels>,
+    track: Bounds<Pixels>,
+    stop: Bounds<Pixels>,
+}
+
+impl LinearParts {
+    /// `end` is the right edge of the fill.
+    fn new(bounds: Bounds<Pixels>, end: Pixels) -> Self {
+        // The gap opens along with the fill, so an empty bar is all track.
+        let gap = LINEAR_GAP.min(end - bounds.left());
+        let track = pill(bounds, end + gap, bounds.right());
+        // The dot shrinks with a track too short to be a pill.
+        let height = bounds.size.height;
+        let diameter = if track.is_empty() {
+            px(0.)
+        } else {
+            LINEAR_STOP.min(height) * (track.size.height / height)
+        };
+        let inset = (track.size.height - diameter) / 2.;
+        Self {
+            fill: pill(bounds, bounds.left(), end),
+            track,
+            stop: Bounds::new(
+                point(track.right() - inset - diameter, track.top() + inset),
+                size(diameter, diameter),
+            ),
+        }
+    }
+}
+
+/// The part of `bounds` between `left` and `right`. When it is too short for round ends, it is a
+/// smaller circle instead of a sliver.
+fn pill(bounds: Bounds<Pixels>, left: Pixels, right: Pixels) -> Bounds<Pixels> {
+    let left = left.min(right);
+    let width = right - left;
+    let height = bounds.size.height.min(width);
+    Bounds::new(
+        point(left, bounds.center().y - height / 2.),
+        size(width, height),
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn rect(x: f32, y: f32, width: f32, height: f32) -> Bounds<Pixels> {
+        Bounds::new(point(px(x), px(y)), size(px(width), px(height)))
+    }
+
+    fn parts(height: f32, end: f32) -> LinearParts {
+        LinearParts::new(rect(10., 20., 200., height), px(10. + end))
+    }
+
+    #[test]
+    fn linear_progress_leaves_a_gap_before_the_track() {
+        let parts = parts(8., 50.);
+        assert_eq!(parts.fill, rect(10., 20., 50., 8.));
+        assert_eq!(parts.track, rect(64., 20., 146., 8.));
+        assert_eq!(parts.stop, rect(204., 22., 4., 4.));
+    }
+
+    #[test]
+    fn linear_progress_stop_dot_fits_any_height() {
+        assert_eq!(parts(4., 50.).stop, rect(206., 20., 4., 4.));
+        assert_eq!(parts(2., 50.).stop, rect(208., 20., 2., 2.));
+        assert_eq!(parts(16., 50.).stop, rect(200., 26., 4., 4.));
+        let flat = parts(0., 50.);
+        assert!(flat.fill.is_empty() && flat.track.is_empty() && flat.stop.is_empty());
+    }
+
+    #[test]
+    fn linear_progress_ends_are_whole() {
+        let empty = parts(8., 0.);
+        assert!(empty.fill.is_empty());
+        assert_eq!(empty.track, rect(10., 20., 200., 8.));
+        for end in [196., 198., 200.] {
+            let full = parts(8., end);
+            assert_eq!(full.fill.size.width, px(end));
+            assert!(full.track.is_empty() && full.stop.is_empty());
+        }
+    }
+
+    #[test]
+    fn linear_progress_short_parts_shrink_to_circles() {
+        assert_eq!(parts(8., 2.).fill, rect(10., 23., 2., 2.));
+        let nearly_full = parts(8., 192.);
+        assert_eq!(nearly_full.track, rect(206., 22., 4., 4.));
+        assert_eq!(nearly_full.stop, rect(207., 23., 2., 2.));
     }
 }
