@@ -47,7 +47,8 @@ json = ["dep:serde_json"]
 # Only so tests can use `VisualTestContext`.
 gpui = { version = "0.3.0", features = ["test-support"] }
 # Examples open real windows: `gpui_platform::application()` picks the OS backend.
-gpui_platform = "0.3.0"
+# On Linux it needs a display backend enabled, or apps run headless with no window.
+gpui_platform = { version = "0.3.0", features = ["wayland", "x11"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 
