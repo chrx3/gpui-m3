@@ -2,7 +2,7 @@
 name = "gpui-m3"
 version = "0.2.5"
 edition = "2024"
-rust-version = "1.88"
+rust-version = "1.100"
 description = "Material 3 Expressive components for GPUI: shape morphing, spring motion and dynamic color"
 authors = ["chrx3"]
 license = "MIT OR Apache-2.0"
